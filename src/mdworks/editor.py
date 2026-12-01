@@ -523,8 +523,28 @@ class Editor(LigandFixer):
 
 
     def merge(self, other: Editor) -> "Editor":
+        """Add the chains of `other` to this structure.
+
+        A chain whose id is already used is renamed to the next unused standard
+        chain id, so receptor and ligand chains stay distinct in PDB/mmCIF output.
+        """
+        used = set(self.chain_names())
         for chain in other.model:
-            self.model.add_chain(chain.clone())
+            new_chain = chain.clone()
+            if new_chain.name in used:
+                candidates = [c for c in self._get_unused_chain_ids() if c not in used]
+                if not candidates:
+                    raise ValueError("ran out of unused chain ids to merge chains")
+                logger.info(f"merge: chain {new_chain.name} already exists, renamed to {candidates[0]}")
+                new_chain.name = candidates[0]
+            used.add(new_chain.name)
+            for residue in new_chain:
+                residue.subchain = new_chain.name # label_asym_id of the merged chain
+            self.model.add_chain(new_chain)
+
+        # rebuild entities for the merged structure
+        self.structure.entities.clear()
+        self.structure.setup_entities()
         return self
     
 
