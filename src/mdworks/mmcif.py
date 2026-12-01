@@ -101,10 +101,11 @@ def convert_to_pdb(infile: str, find_missing_residues: bool = False) -> None:
             to_delete.append(res)
     modeller.delete(to_delete)
 
-    with open("minimized.pdb", "w") as f:
+    outfile = parent / f"{prefix}_minimized.pdb"
+    with open(outfile, "w") as f:
         app.PDBFile.writeFile(modeller.topology, modeller.positions, f)
 
-    logger.info("energy minimization completed")
+    logger.info(f"energy minimization completed - {outfile}")
 
     # # Short relaxation MD
     # print("Short relaxation MD")
@@ -202,7 +203,7 @@ def populate_atom_xtra(structure, cif_path: str | Path) -> None:
     if i != n:
         # If counts differ, the atom order was altered (e.g., you removed waters/altlocs before calling this).
         # In that case, call this function immediately after parsing, or use the robust matching method below.
-        print(f"Warning: attached to {i} atoms, but CIF has {n} _atom_site rows.")
+        logger.warning(f"attached to {i} atoms, but CIF has {n} _atom_site rows.")
     
 
 
@@ -266,7 +267,7 @@ def get_residue_poly_sequences(path: str | Path, model_index: int = 0) -> dict:
         for res in chain:
             # skip non-standard groups (water, ligands)
             hetflag = res.id[0]
-            if hetflag not in (" ", "W"):  # " " = standard residue, "W" = water
+            if hetflag != " ":  # " " = standard residue, "W" = water, "H_xxx" = hetero
                 continue
             # use resseq+icode to avoid duplicates from altlocs
             key = (res.id[1], res.id[2])

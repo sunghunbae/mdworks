@@ -53,15 +53,20 @@ def cif2seq(filename: str, /):
     aligner.open_gap_score = -1
     aligner.extend_gap_score = 0
 
-    # Perform global alignment (simple, without scoring)
-    alignments = aligner.align(auth_seq['1'], coor_seq['A'])
-    alignment = alignments[0]
-
-    print(alignment[0])
-    print(alignment[1])
-    print(f'aligner algorithm= {aligner.algorithm}')
-    print(f'  length={alignment.length}')
-    print(f'  aligned={alignment.aligned}')
+    # Align the full (entity) sequence with the coordinate sequence of each chain.
+    # Both dicts are keyed by chain id; get_entity_poly_sequences falls back to
+    # entity ids when _entity_poly.pdbx_strand_id is missing.
+    for chain_id, seq in coor_seq.items():
+        if chain_id not in auth_seq or not seq:
+            print(f'chain {chain_id}: no full sequence to align')
+            continue
+        alignment = aligner.align(auth_seq[chain_id], seq)[0]
+        print(f'chain {chain_id}')
+        print(alignment[0])
+        print(alignment[1])
+        print(f'aligner algorithm= {aligner.algorithm}')
+        print(f'  length={alignment.length}')
+        print(f'  aligned={alignment.aligned}')
 
     ligand = mmcif.get_nonpoly_chains_and_residues(filename)
     print(ligand)
