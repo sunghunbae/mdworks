@@ -1,2 +1,11 @@
+# Normalize line endings: text files are stored with LF in the repository
+* text=auto
+
+# Binary files (never convert line endings)
+*.cpt binary
+*.dcd binary
+*.gz binary
+*.pyc binary
+
 # SCM syntax highlighting & preventing 3-way merges
 pixi.lock merge=binary linguist-language=YAML linguist-generated=true -diff
