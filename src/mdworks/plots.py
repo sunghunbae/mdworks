@@ -86,7 +86,8 @@ class MDAnalyzer:
 
         self.n_frames = len(self.u.trajectory) # total number of trajectory frames
         self.interval = interval
-        self.time = np.arange(0.0, interval * self.n_frames, interval)
+        # one time point per frame (float arange can yield n_frames + 1 values)
+        self.time = np.arange(self.n_frames) * interval
 
         # Notes: below values are not accurate
         # self.duration = self.u.trajectory[0].time / 1000.0

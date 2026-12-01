@@ -30,7 +30,8 @@ class Diagnosis:
         positions = state.getPositions(asNumpy=True).value_in_unit(unit.nanometer)
         velocities = state.getVelocities(asNumpy=True).value_in_unit(unit.nanometer/unit.picosecond)
         forces = state.getForces(asNumpy=True).value_in_unit(unit.kilojoule_per_mole/unit.nanometer)
-    
+        atoms = list(self.topology.atoms()) # build once (was rebuilt for every atom)
+
         diagnostics = {
             'nan_positions': [],
             'nan_velocities': [],
@@ -43,8 +44,8 @@ class Diagnosis:
         
         # Check for NaN values
         for i in range(len(positions)):
-            atom = list(self.topology.atoms())[i]
-            
+            atom = atoms[i]
+
             if np.any(np.isnan(positions[i])):
                 diagnostics['nan_positions'].append({
                     'index': i,
@@ -74,7 +75,7 @@ class Diagnosis:
         extreme_force_idx = np.where(force_magnitudes > 10000)[0]
         
         for i in extreme_force_idx:
-            atom = list(self.topology.atoms())[i]
+            atom = atoms[i]
             diagnostics['extreme_forces'].append({
                 'index': i,
                 'atom': atom.name,
@@ -88,7 +89,7 @@ class Diagnosis:
         extreme_vel_idx = np.where(velocity_magnitudes > 100)[0]
         
         for i in extreme_vel_idx:
-            atom = list(self.topology.atoms())[i]
+            atom = atoms[i]
             diagnostics['extreme_velocities'].append({
                 'index': i,
                 'atom': atom.name,
@@ -97,14 +98,18 @@ class Diagnosis:
                 'element': atom.element.symbol if atom.element else 'Unknown'
             })
         
-        # Check for close contacts (< 0.05 nm)
-        for i in range(len(self.positions)):
-            for j in range(i+1, len(self.positions)):
-                if not np.any(np.isnan(self.positions[i])) and not np.any(np.isnan(self.positions[j])):
-                    dist = np.linalg.norm(self.positions[i] - self.positions[j])
-                    if dist < 0.05:
-                        atom_i = list(self.topology.atoms())[i]
-                        atom_j = list(self.topology.atoms())[j]
+        # Check for close contacts (< 0.05 nm) in the current state positions (nm).
+        # Neighbor search instead of an O(N^2) Python double loop.
+        from scipy.spatial import cKDTree
+        finite = np.where(np.all(np.isfinite(positions), axis=1))[0]
+        if len(finite) > 1:
+            tree = cKDTree(positions[finite])
+            for a, b in sorted(tree.query_pairs(r=0.05)):
+                i, j = int(finite[a]), int(finite[b])
+                dist = float(np.linalg.norm(positions[i] - positions[j]))
+                if dist < 0.05:
+                        atom_i = atoms[i]
+                        atom_j = atoms[j]
                         diagnostics['close_contacts'].append({
                             'atom1_idx': i,
                             'atom2_idx': j,
@@ -115,12 +120,14 @@ class Diagnosis:
         
         # Check hydrogen-specific issues (relevant for HMR)
         system = self.simulation.system
+        nan_force_idx = {item['index'] for item in diagnostics['nan_forces']}
+        extreme_force_set = set(int(i) for i in extreme_force_idx)
         for i in range(system.getNumParticles()):
-            atom = list(self.topology.atoms())[i]
+            atom = atoms[i]
             if atom.element and atom.element.symbol == 'H':
                 mass = system.getParticleMass(i).value_in_unit(unit.dalton)
                 if mass > 3.0:  # HMR typically uses ~3-4 Da for hydrogens
-                    if i in extreme_force_idx or i < len(diagnostics['nan_forces']) and diagnostics['nan_forces']:
+                    if i in extreme_force_set or i in nan_force_idx:
                         diagnostics['hydrogen_issues'].append({
                             'index': i,
                             'atom': atom.name,
