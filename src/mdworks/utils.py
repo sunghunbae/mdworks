@@ -5,7 +5,7 @@ from pathlib import Path
 
 def setup_logger(logger: logging.Logger, 
                  workdir: Path, 
-                 prefix: Path, 
+                 prefix: str,
                  quiet: bool = False) -> None:
     
     logger.setLevel(logging.DEBUG) # first filter
@@ -20,31 +20,27 @@ def setup_logger(logger: logging.Logger,
     stdout_stream_handler.setLevel(logging.DEBUG)
     stdout_stream_handler.setFormatter(logger_format)
 
-    workdir.mkdir(exist_ok=True)
-    
-    # file handler
-    logging_file_handler = logging.FileHandler(workdir / f"{prefix}.log")
-    logging_file_handler.setLevel(logging.DEBUG)
-    logging_file_handler.setFormatter(logger_format)
-    
-    # check existing handlers
-    is_filehandler_attached = False
-    is_streamhandler_attached = False
-    for handler in logger.handlers:
-        if isinstance(handler, logging.FileHandler):
-            is_filehandler_attached = True
-        if isinstance(handler, logging.StreamHandler):
-            is_streamhandler_attached = True
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
 
-    # attach FileHandler if necessary
-    if not is_filehandler_attached:
+    # FileHandler is a subclass of StreamHandler, so check it explicitly
+    file_handlers = [h for h in logger.handlers if isinstance(h, logging.FileHandler)]
+    stream_handlers = [h for h in logger.handlers
+                       if isinstance(h, logging.StreamHandler)
+                       and not isinstance(h, logging.FileHandler)]
+
+    # attach FileHandler if necessary (only create it when needed: it opens the file)
+    if not file_handlers:
+        logging_file_handler = logging.FileHandler(workdir / f"{prefix}.log")
+        logging_file_handler.setLevel(logging.DEBUG)
+        logging_file_handler.setFormatter(logger_format)
         logger.addHandler(logging_file_handler)
 
     if quiet:
         # FileHandler only
-        if is_streamhandler_attached:
-            logger.removeHandler(stdout_stream_handler)
+        for handler in stream_handlers:
+            logger.removeHandler(handler)
     else:
         # FileHandler + StreamHandler
-        if not is_streamhandler_attached:
+        if not stream_handlers:
             logger.addHandler(stdout_stream_handler)

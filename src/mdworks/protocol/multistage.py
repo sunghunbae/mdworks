@@ -67,9 +67,7 @@ def apply_hmr(system, topology, h_mass_factor: float = 3.0) -> None:
     Assumes all bonds to H are constrained.
     Total mass is preserved.
     """
-    h_mass_orig = 1.008 * unit.amu
-    # Calculate mass to transfer
-    delta = (h_mass_factor - 1.0) * 1.008 * unit.amu
+    h_mass_new = h_mass_factor * 1.008 * unit.amu
     for bond in topology.bonds():
         # Identify hydrogen (H) and its bonded atom (non-H, X)
         a1, a2 = bond[0], bond[1]
@@ -80,10 +78,15 @@ def apply_hmr(system, topology, h_mass_factor: float = 3.0) -> None:
             h, x = a2, a1
         else:
             continue
-        x_mass_orig = system.getParticleMass(x.index)
+        # same rules as openmm ForceField.createSystem(hydrogenMass=...):
+        # skip H-H bonds, virtual sites and rigid water
+        if x.element in (app.element.hydrogen, None) or \
+            h.residue.name in ValidComplex.std_solvent_residues:
+            continue
+        delta = h_mass_new - system.getParticleMass(h.index)
         # Apply new masses
-        system.setParticleMass(h.index, h_mass_orig + delta)
-        system.setParticleMass(x.index, x_mass_orig - delta)
+        system.setParticleMass(h.index, h_mass_new)
+        system.setParticleMass(x.index, system.getParticleMass(x.index) - delta)
 
 
 class CustomMinimizationReporter(MinimizationReporter):
@@ -180,7 +183,7 @@ class MultiStage(SimFileIO):
             self.workdir.mkdir(exist_ok=True)
         else:
             if isinstance(complex, ValidComplex):
-                self.workdir = complex.parent
+                self.workdir = complex.workdir
             elif isinstance(complex, Path) or isinstance(complex, str):
                 self.workdir = Path(complex).parent
             else: # including TestSystem
@@ -314,9 +317,9 @@ class MultiStage(SimFileIO):
         filename = self.workdir / f'{self.prefix}_{tag}.cpt'
         if not filename.exists():
             return False
-        if not self.simulation:
-            self.load_sim_env()
-        # For loading a checkpoint (requires identical System/Platform/OpenMM)
+        if not self.simulation and not self.load_sim_env():
+            raise FileNotFoundError(f"cannot set up simulation to load checkpoint {filename}")
+        # For loading a checkpoint(requires identical System/Platform/OpenMM)
         with open(filename, 'rb') as f:
             self.simulation.context.loadCheckpoint(f.read())
             # checkpoint does not remember positional restraints 
@@ -424,6 +427,7 @@ class MultiStage(SimFileIO):
     def _change_temperature(self, temperature: float, reset: bool = False) -> None:
         self.temperature = temperature * unit.kelvin
         self.integrator.setTemperature(self.temperature)
+        self._sync_barostat_temperature()
         # setTemperature() tells the thermostat the new target
         # Changes the thermostat target
         # Affects future dynamics
@@ -439,11 +443,25 @@ class MultiStage(SimFileIO):
             logger.info(f"velocities set from a Maxwell-Boltzmann distribution at {temperature} K")
 
 
+    def _sync_barostat_temperature(self) -> None:
+        """Keep a barostat's temperature equal to the thermostat target."""
+        if self.simulation is None:
+            return
+        T = self.temperature.value_in_unit(unit.kelvin)
+        for force in self.system.getForces():
+            if isinstance(force, (MonteCarloBarostat,
+                                  MonteCarloAnisotropicBarostat,
+                                  MonteCarloMembraneBarostat)):
+                force.setDefaultTemperature(T)
+                self.simulation.context.setParameter(force.Temperature(), T)
+
+
     def _change_integrator(self, temperature: float, friction: float, timestep: float) -> None:
         self.temperature = temperature * unit.kelvin
         self.friction = friction / unit.picosecond
         self.timestep = timestep * unit.femtosecond
         self.integrator.setTemperature(self.temperature)
+        self._sync_barostat_temperature()
         self.integrator.setFriction(self.friction)
         self.integrator.setStepSize(self.timestep)
 
@@ -453,7 +471,7 @@ class MultiStage(SimFileIO):
         return int(ps * unit.picoseconds / dt + 0.5)
     
 
-    def _add_barostat(self, frequency: int = 25) -> None:
+    def _add_barostat(self, frequency: int = 25) -> int | None:
         """Add barostat only if one does not already exist.
 
         In OpenMM, the barostat frequency is the interval, measured in simulation time steps, 
@@ -479,6 +497,7 @@ class MultiStage(SimFileIO):
                                   MonteCarloMembraneBarostat)):
                 barostat_exists = True
                 logger.info(f"Barostat ({type(force).__name__}) exists: not adding a new one.")
+                self._sync_barostat_temperature()
                 break
 
         if not barostat_exists:
@@ -487,24 +506,27 @@ class MultiStage(SimFileIO):
                 MonteCarloBarostat(self.pressure, self.temperature, self.frequency))
             self.simulation.context.reinitialize(preserveState=True)
             logger.info(f"Barostat (MonteCarloBarostat, frequency= {frequency}) added")
+        return self.barostat
 
 
     def _ramp_temperature(self, steps: int, start: float, end: float, dT: float = 10.0):
-        num_ramps = int((end - start)/dT + 0.5) 
+        num_ramps = max(1, int((end - start)/dT + 0.5))
         steps_ramp = steps // num_ramps
         for i in range(num_ramps): # 0..59
             T = min(start + (i+1)*dT, end)
             self._change_temperature(T)
-            self.simulation.step(steps_ramp)
+            # the last ramp also runs the remainder so that all steps are simulated
+            self.simulation.step(steps_ramp if i < num_ramps - 1 else steps - steps_ramp * i)
 
     
     def _ramp_posres(self, steps: int, start: float, end: float, dk: float = -1.0):
-        num_ramps = int((end - start)/dk + 0.5)
+        num_ramps = max(1, int((end - start)/dk + 0.5))
         steps_ramp = steps // num_ramps
         for i in range(num_ramps): # 0..19
             k = max(start + (i+1)*dk, end)
             self._change_posres(k)
-            self.simulation.step(steps_ramp)
+            # the last ramp also runs the remainder so that all steps are simulated
+            self.simulation.step(steps_ramp if i < num_ramps - 1 else steps - steps_ramp * i)
 
 
     def _add_state_data_reporter(self, stage: int, steps: int, interval: int, eta: bool = False) -> None:
@@ -574,20 +596,23 @@ class MultiStage(SimFileIO):
         # The Simulation object's main reporters list, which is used during molecular dynamics (MD) steps 
         # (e.g., PDBReporter, StateDataReporter), is separate.
         
-        self.simulation.minimizeEnergy(
-            tolerance = tolerance * unit.kilojoule_per_mole / unit.nanometer,
-            maxIterations= maxiter,
-            reporter= reporter,
-            )
-
-        if relax:
-            logger.info(f"({stage}) Energy Minimization (no positional constraints)")
-            self._change_posres(0.0)
+        try:
             self.simulation.minimizeEnergy(
                 tolerance = tolerance * unit.kilojoule_per_mole / unit.nanometer,
                 maxIterations= maxiter,
                 reporter= reporter,
                 )
+
+            if relax:
+                logger.info(f"({stage}) Energy Minimization (no positional constraints)")
+                self._change_posres(0.0)
+                self.simulation.minimizeEnergy(
+                    tolerance = tolerance * unit.kilojoule_per_mole / unit.nanometer,
+                    maxIterations= maxiter,
+                    reporter= reporter,
+                    )
+        finally:
+            reporter.close()
 
         if not relax:
             self.save_checkpoint(stage)
@@ -732,4 +757,6 @@ class MultiStage(SimFileIO):
         self._add_state_data_reporter(stage, steps, interval=interval, eta=True)
         self.simulation.step(steps)
         self._del_reporter()
+        # Production (from file) resumes from the latest stage checkpoint
+        self.save_checkpoint(stage)
         self.save_checkpoint(stage)

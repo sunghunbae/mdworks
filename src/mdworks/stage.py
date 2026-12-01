@@ -18,7 +18,7 @@ class StageSetting:
             for k in ['ps',]:
                 curr_state[f'_total_{k}'] = curr_state[k] + sum([self.settings[i][k] for i in range(num_stages)])
         else:
-            params.update({
+            defaults = {
                 'temperature' : 10.0,
                 'friction' : 1.0,
                 'frequency': None, # Barostat frequency
@@ -29,8 +29,10 @@ class StageSetting:
                 '_delta_temperature' : 0.0, # ramp
                 '_delta_posres_k' : 0.0, # ramp
                 '_total_ps' : 100.0,
-                })
-            curr_state = params
+                }
+            # user-supplied parameters override the defaults
+            curr_state = {**defaults, **params}
+            curr_state['_total_ps'] = curr_state['ps']
         self.settings.append(curr_state)
     
     def __getitem__(self, index):

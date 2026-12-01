@@ -78,7 +78,7 @@ class SimFileIO:
             ligand_sdf_path = self.workdir / f'{self.prefix}_ligand.sdf'
         smiles = ""
         with Chem.SDMolSupplier(ligand_sdf_path.as_posix()) as supplier:
-            for mol in enumerate(supplier):
+            for mol in supplier:
                 if mol is not None:
                     smiles = Chem.MolToSmiles(mol)
                     break
@@ -142,23 +142,28 @@ class SimFileIO:
                 filename = self.workdir / f'{self.prefix}_system.pdb'
         
         filename = Path(filename)
-        
-        if filename.exists():
-            with open(filename, "r") as f:
-                pdb = app.PDBFile(f)
-                self.topology = pdb.topology
-                self.positions = pdb.positions
-                logger.info(f"complex loaded - {filename}")
-        elif filename.with_suffix(".pdb.gz").exists():
-            with gzip.open(filename.with_suffix(".pdb.gz"), "rt") as f:
-                pdb = app.PDBFile(f)
-                self.topology = pdb.topology
-                self.positions = pdb.positions
-                logger.info(f"complex loaded - {filename.with_suffix('.pdb.gz')}")
-        else:
-            logger.info(f"cannot load complex {filename} or {filename.with_suffix('.pdb.gz')}")
-            return False
-        return True
+
+        # save_complex() writes .cif.gz by default, so look for every variant.
+        stem = filename.name
+        for ext in ('.cif.gz', '.cif', '.pdb.gz', '.pdb'):
+            if stem.endswith(ext):
+                stem = stem[:-len(ext)]
+                break
+        candidates = [filename] + [filename.with_name(stem + ext)
+                                   for ext in ('.pdb', '.pdb.gz', '.cif', '.cif.gz')]
+        for path in candidates:
+            if not path.exists():
+                continue
+            reader = app.PDBxFile if '.cif' in path.name else app.PDBFile
+            opener = gzip.open if path.name.endswith('.gz') else open
+            with opener(path, "rt") as f:
+                structure = reader(f)
+            self.topology = structure.topology
+            self.positions = structure.positions
+            logger.info(f"complex loaded - {path}")
+            return True
+        logger.info(f"cannot load complex {filename} (.pdb/.pdb.gz/.cif/.cif.gz)")
+        return False
     
 
     def save_system(self, filename: str = "", hmr: bool = False, compress: bool = True) -> None:
@@ -215,9 +220,9 @@ class SimFileIO:
         elif filename.with_suffix(".xml.gz").exists():
             with gzip.open(filename.with_suffix(".xml.gz"), "rt") as f:
                 self.system = XmlSerializer.deserialize(f.read())
-                logger.info(f"system loaded - {filename.with_suffix(".xml.gz")}")
+                logger.info(f"system loaded - {filename.with_suffix('.xml.gz')}")
         else:
-            logger.info(f"cannot load system {filename} or {filename.with_suffix(".xml.gz")}")
+            logger.info(f"cannot load system {filename} or {filename.with_suffix('.xml.gz')}")
             return False
         return True
 
@@ -267,11 +272,11 @@ class SimFileIO:
         filename = self.workdir / f'{self.prefix}_{tag}.xml'
         if filename.exists():
             with open(filename, 'r') as f:
-                self.simulation.loadState(f.read())
+                self.simulation.loadState(f)
                 logger.info(f"state loaded - {filename}")
         elif filename.with_suffix('.xml.gz').exists():
             with gzip.open(filename.with_suffix('.xml.gz'), 'rt') as f:
-                self.simulation.loadState(f.read())
+                self.simulation.loadState(f)
                 logger.info(f"state loaded - {filename.with_suffix('.xml.gz')}")
         else:
             logger.info(f"cannot load state {filename} or {filename.with_suffix('.xml.gz')}")

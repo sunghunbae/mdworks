@@ -199,9 +199,9 @@ class Production(MultiStage):
             return False
         
         # restarting from a checkpoint requires identical System/Platform/OpenMM
-        if not self.simulation:
-            self.load_sim_env()
-        
+        if not self.simulation and not self.load_sim_env():
+            raise FileNotFoundError(f"cannot set up simulation to resume from {filename}")
+
         with open(filename, 'rb') as f:
             self.simulation.context.loadCheckpoint(f.read())
             steps_done = self.simulation.currentStep
@@ -303,4 +303,4 @@ class Production(MultiStage):
 
         logger.info(f"Production simulation complete!")
         logger.info(f"Structure saved to {self.prefix}_LAST.pdb.gz")
-        logger.info(f"Trajectory saved to {self.prefix}.dcd")
+        logger.info(f"Trajectory saved to {self.prefix}_{tag}.dcd")

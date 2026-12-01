@@ -76,8 +76,8 @@ class Relax(MultiStage, ValidComplex):
         # final update
         self.positions = self.simulation.context.getState(getPositions=True).getPositions()
 
-        self.save_complex(filename = f"{self.prefix}_relaxed.cif.gz")
-        self.save_complex(filename = f"{self.prefix}_relaxed.pdb.gz")
+        self.save_complex(filename = self.workdir / f"{self.prefix}_relaxed.cif.gz")
+        self.save_complex(filename = self.workdir / f"{self.prefix}_relaxed.pdb.gz")
 
         # create the empty file to mark completion
         (self.workdir / f"{self.prefix}_RELAXED").touch(exist_ok=True)
