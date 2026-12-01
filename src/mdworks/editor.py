@@ -935,8 +935,19 @@ class Editor(LigandFixer):
         return residue_group
     
     
-    def set_as_ligand(self, resname: str, smiles: str = "", obabel: str = shutil.which("obabel")) -> "Editor":
-        """Set ligand name and SMILES for structure (ligand)"""
+    def set_as_ligand(self, resname: str, smiles: str = "", obabel: str = shutil.which("obabel"),
+                      max_displacement: float | None = None) -> "Editor":
+        """Set ligand name and SMILES for structure (ligand)
+
+        Args:
+            max_displacement (float | None): flat-bottom width (A) of the heavy-atom
+                restraints in the MMFF optimization. None keeps the current value
+                (default 0.2).
+        """
+        if max_displacement is not None:
+            if max_displacement < 0:
+                raise ValueError(f"max_displacement must be >= 0, got {max_displacement}")
+            self.max_displacement = float(max_displacement)
         self.is_ligand = True
         self.mol_resname = resname
         self.mol_pdb_block = self.structure.make_pdb_string()

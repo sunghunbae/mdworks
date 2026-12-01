@@ -180,6 +180,7 @@ def ready(
     *,
     ligand_name: str = "",
     ligand_smiles: str = "",
+    ligand_max_displacement: float = 0.2,
     remove_altloc: bool = True,
     keep_waters: bool = False,
     separate_hetgens: bool = False,
@@ -198,6 +199,10 @@ def ready(
         Ligand residue name
     ligand_smiles: str
         Ligand SMILES
+    ligand_max_displacement: float
+        Distance (A) each ligand heavy atom may move from the input position without
+        penalty during the restrained MMFF optimization. Smaller keeps the input pose
+        closer; larger lets MMFF fix poor input geometry.
     remove_altloc: bool
         Remove alternative conformation (altloc)
     keep_waters: bool
@@ -217,6 +222,7 @@ def ready(
         in_file= filename,
         ligand_resname= ligand_name,
         ligand_smiles= ligand_smiles,
+        ligand_max_displacement= ligand_max_displacement,
         remove_altloc= remove_altloc,
         keep_waters= keep_waters,
         separate_hetgens= separate_hetgens,
