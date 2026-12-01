@@ -8,6 +8,7 @@ from pdb2pqr.main import main_driver, build_main_parser
 
 import shutil
 import logging
+import gemmi
 
 from .editor import Editor
 from .utils import setup_logger
@@ -89,7 +90,15 @@ class ReadyPipeline:
         if self.zinc:
             self.zn_cys = self.editor.find_zn_coord_cys(model_idx=0)
 
-        if self.ligand_resname and self.obabel:
+        if self.ligand_resname and not (self.ligand_smiles or self.obabel):
+            # the ligand would otherwise be left in the receptor without bond orders
+            raise ValueError(
+                f"ligand {self.ligand_resname}: give its SMILES (--ligand-smiles) "
+                f"or install Open Babel (obabel) to perceive it")
+
+        if self.ligand_resname:
+            # a user SMILES is used as the bond-order template; obabel is only
+            # needed to perceive the SMILES when none is given
             logger.info(f"Step 1 - Gemmi extracting ligand {self.ligand_resname} ...")
             self.editor = self.editor.select(expr=self.ligand_resname)
             self.ligand = self.editor.extract().set_as_ligand(
@@ -112,6 +121,15 @@ class ReadyPipeline:
 
     def _pdbfixer(self) -> None:
         logger.info(f"Step 2 - PDBFixer fixing receptor ...")
+        # OpenMM/PDBFixer reads chain ids from _atom_site.label_asym_id. For PDB input
+        # Gemmi names polymer subchains like 'Axp', so PDBFixer chain ids would not match
+        # the author chain ids used by zn_cys. Use the author chain id for polymer residues
+        # (hetero groups keep their own subchain, i.e. stay separate chains).
+        for model in self.receptor.structure:
+            for chain in model:
+                for residue in chain:
+                    if residue.entity_type == gemmi.EntityType.Polymer:
+                        residue.subchain = chain.name
         cif_string = self.receptor.to_mmcif_str()
         self.fixer = PDBFixer(pdbxfile= StringIO(cif_string))
         
@@ -188,17 +206,19 @@ class ReadyPipeline:
         
     def _do_not_add_missing_atoms_at_terminals(self) -> None:
         chains = list(self.fixer.topology.chains())
-        residues = list(self.fixer.topology.residues())
         skipped_missing_residues = {}
 
         for key, resnames in sorted(self.fixer.missingResidues.items()):
             (chain_idx, res_idx) = key
             # residues will be inserted at res_idx in chain_idx
             chain = chains[chain_idx]
-            residue = residues[res_idx]
+            # res_idx is the index within the chain (PDBFixer inserts before it);
+            # res_idx == number of residues means after the last residue (C-terminus)
+            chain_residues = list(chain.residues())
+            n_present = len(chain_residues)
+            residue = chain_residues[min(res_idx, n_present - 1)]
             n = len(resnames)
-            at = int(residue.id)
-            n_present = len(list(chain.residues()))
+            at = int(''.join(ch for ch in residue.id if ch.isdigit() or ch == '-') or 0)
             is_n_terminal = res_idx == 0
             is_c_terminal = res_idx == n_present
             if is_n_terminal or is_c_terminal:
