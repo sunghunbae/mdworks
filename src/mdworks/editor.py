@@ -24,15 +24,18 @@ logger = logging.getLogger(__name__)
 
 class LigandFixer:
     def __init__(self, 
-                 max_displacement: float = 0.5,
+                 max_displacement: float = 0.2,
                  k: float = 1000.0,
                  max_iter: int = 500,
                  ):
         """Fix small molecule ligand.
 
         Args:
-            max_displacement (float, optional): maximum displacement during optimization. Defaults to 0.5.
-            k (float, optional): force constant for positional restraints (kJ/mol/A**2). Defaults to 1000.0.
+            max_displacement (float, optional): flat-bottom width (A) of the heavy-atom positional
+                restraints: atoms move this far from the input without penalty. Smaller keeps the
+                input pose closer but leaves less room to fix input geometry errors. Defaults to 0.2.
+            k (float, optional): force constant for positional restraints (kcal/mol/A**2,
+                RDKit MMFF units). Defaults to 1000.0.
             max_iter (int, optional): maximum number of iteration. Defaults to 500.
         """
         self.prefix : str = ''
@@ -261,7 +264,8 @@ class LigandFixer:
         optimized_coords = np.array([mol.GetConformer().GetAtomPosition(i) for i in range(mol.GetNumAtoms())])
         rmsd = np.sqrt(np.mean(np.sum((original_coords - optimized_coords)**2, axis=1)))
         logger.info(f"ligand optimized with MMFF:")
-        logger.info(f"  positional restraints on {restraint_count} atoms with k= {self.k} kJ/mol/A^2")
+        logger.info(f"  positional restraints on {restraint_count} atoms with k= {self.k} kcal/mol/A^2, "
+                    f"max displacement= {self.max_displacement} A")
         logger.info(f"  energy initial: {initial_energy:.2f} kcal/mol")
         logger.info(f"  energy final: {final_energy:.2f} kcal/mol")
         logger.info(f"  rmsd from original: {rmsd:.3f} Å")
