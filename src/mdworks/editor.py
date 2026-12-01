@@ -56,6 +56,10 @@ class LigandFixer:
         
         self.mol_source = Chem.MolFromPDBBlock(self.mol_pdb_block, removeHs=True, sanitize=False)
 
+        # obabel (below) reads this file, so write it first
+        with open(pdbfile, 'w') as f:
+            f.write(self.mol_pdb_block)
+
         # Determine the SMILES and Target Molecule
         smiles = smiles.strip()
         if smiles:
@@ -87,9 +91,6 @@ class LigandFixer:
                     raise ValueError(f"Openbabel returned no SMILES from {pdbfile}.")
             except subprocess.CalledProcessError as e:
                 raise ValueError(f"Openbabel failed on {pdbfile}: {e}")
-
-        with open(pdbfile, 'w') as f:
-            f.write(self.mol_pdb_block)
 
         with open(smifile, "w") as f:
                 f.write(f"{self.mol_smiles}\n")
@@ -131,12 +132,17 @@ class LigandFixer:
         assert self.mol_source is not None, "Source molecule is not set"
         assert self.mol_target is not None, "Target molecule is not set"
 
-        # Use SMARTS with any bonds (~)
-        for b in self.mol_target.GetBonds():
+        # Use SMARTS with any bonds (~), built from a copy so that
+        # self.mol_target keeps its bond orders and aromaticity
+        query_mol = Chem.RWMol(self.mol_target)
+        for b in query_mol.GetBonds():
             b.SetBondType(Chem.BondType.SINGLE)
             b.SetIsAromatic(False)
-        
-        smarts = Chem.MolToSmarts(self.mol_target).replace("-", "~")
+        for a in query_mol.GetAtoms():
+            a.SetIsAromatic(False)
+
+        # replace single bonds '-' only outside [...] atom primitives, where '-' is a charge
+        smarts = re.sub(r"-(?![^\[]*\])", "~", Chem.MolToSmarts(query_mol))
         query = Chem.MolFromSmarts(smarts)
         
         match = self.mol_source.GetSubstructMatch(query)
@@ -441,7 +447,7 @@ class Editor(LigandFixer):
     def clone(self) -> "Editor":
         """Return an independent deep copy, useful before a destructive edit
         when you still need the original in memory."""
-        return Editor(self.structure.clone(), self.model_index)
+        return Editor(self.structure.clone(), self.model_index, self.prefix, self.quiet)
 
 
     def select(self, expr: str) -> "Editor":
@@ -630,7 +636,6 @@ class Editor(LigandFixer):
             for chain in sel.chains(self.model):
                 for residue in sel.residues(chain):
                     residue.flag = flag
-                    print(residue)
 
         return gemmi.Selection().set_residue_flags(flag)
     
@@ -651,8 +656,12 @@ class Editor(LigandFixer):
                     # look up the chemical component details in Gemmi's table
                     chem_comp = gemmi.find_tabulated_residue(residue.name)
                     # check if the residue name is missing or explicitly non-standard
+                    if residue.is_water():
+                        continue
                     if n == 1 or chem_comp is None or not chem_comp.is_standard():
                         # Identify if it is a modified polymer or a ligand block
+                        if not ununsed_chain_ids:
+                            raise ValueError("ran out of unused chain ids for non-standard residues")
                         w = ununsed_chain_ids.pop(0)
                         new_chains[w].append(residue.clone())
                         residues_to_delete.append(res_idx)
