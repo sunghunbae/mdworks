@@ -84,6 +84,8 @@ class ValidComplex(SimFileIO):
         # ligand
         self.off_mol : Molecule = Molecule()
         self.off_mol_list : list[Molecule] = [] # for structure with multiple ligands
+        self.ligand_sdf : str | None = None
+        self.ligand_resname : str | None = None
         
         # solvent
         self.solvent : str = 'tip3p'
@@ -136,7 +138,8 @@ class ValidComplex(SimFileIO):
         assert len(ligand_sdf_files) <= 1, "more than one ligand SDF files exist"
         if ligand_sdf_files:
             self.ligand_sdf = str(ligand_sdf_files[0])
-            self.ligand_resname = self.ligand_sdf.replace(".sdf", "").replace(f"{upstream_prefix}_", "")
+            # use the file name only: the path may contain directories
+            self.ligand_resname = Path(self.ligand_sdf).stem.removeprefix(f"{upstream_prefix}_")
             logger.info(f"ligand sdf= {self.ligand_sdf}") 
             logger.info(f"ligand resname= {self.ligand_resname}") 
 
@@ -238,10 +241,13 @@ class ValidComplex(SimFileIO):
 
         for atom in self.topology.atoms():
             chainid = atom.residue.chain.id
-            resseq = int(atom.residue.id)
+            try:
+                resseq = int(atom.residue.id)
+            except ValueError: # insertion code, e.g. '52A'
+                resseq = atom.residue.id
             resname = atom.residue.name
             res_id = (chainid, resname, resseq)
-            if atom.element.symbol == 'H' or \
+            if atom.element is None or atom.element.symbol == 'H' or \
                 resname in ValidComplex.std_solvent_residues or \
                 resname in ValidComplex.std_divalent_ion_residues or \
                 (exclude is not None and res_id in exclude):
@@ -368,17 +374,20 @@ class ValidComplex(SimFileIO):
         # Remove ligand
         off_mol_res = []
         off_mol_res_info = []
-        try:
-            assert self.ligand_resname is not None
+        if self.ligand_resname is not None:
             for res in self.modeller.topology.residues():
                 if res.name == self.ligand_resname:
                     off_mol_res_info.append((res.chain.id, res.name, res.id))
                     off_mol_res.append(res)
             self.modeller.delete(off_mol_res)
-        except:
+        if not off_mol_res:
             logger.info(f"No ligand found in the system.")
 
         if self.off_mol_list:
+            if len(off_mol_res_info) != len(self.off_mol_list):
+                raise ValueError(
+                    f"{len(self.off_mol_list)} ligand molecule(s) in {self.ligand_sdf} but "
+                    f"{len(off_mol_res_info)} residue(s) named {self.ligand_resname} in the structure")
             logger.info(f"adding ligand(s) to system..")
             for i, mol in enumerate(self.off_mol_list):
                 if mol.partial_charges is None or len(mol.partial_charges) == 0:
@@ -552,36 +561,30 @@ class ValidComplex(SimFileIO):
         Args:
             threshold (float, optional): distance threshold to consider as close contact. Defaults to 1.5 A.
         """
-        from scipy.spatial.distance import pdist, squareform # SciPy is efficient
+        from scipy.spatial import cKDTree
 
-        positions_A = positions.value_in_unit(unit.angstrom)
-        # Calculate all pairwise distances (efficiently using broadcasting)
-        # For specific residues, you might need to slice the array first
-        # distances_matrix = np.linalg.norm(positions_np[indices1][:, np.newaxis, :] - positions_np[indices2], axis=2)
-        
-        distances_flat = pdist(positions_A)
-        distances_matrix = squareform(distances_flat)
+        # neighbor search instead of a dense N x N distance matrix (O(N^2) memory)
+        positions_A = np.asarray(positions.value_in_unit(unit.angstrom), dtype=float)
+        tree = cKDTree(positions_A)
+        candidate_pairs = sorted(tree.query_pairs(r=threshold)) # (i, j) with i < j, d <= r
 
-        # Assign the new value to the lower triangle
-        lower_indices = np.tril_indices_from(distances_matrix, k=0) # diagonal included 
-        distances_matrix[lower_indices] = 100.0
-
-        # indices where distance < cutoff
-        close_atom_pair_indices = np.where(distances_matrix < threshold)
-
-        bonded = [tuple(sorted([bond.atom1.index, bond.atom2.index])) for bond in topology.bonds()]
         bonded_13, bonded_14 = self._get_13_14_atom_pairs(topology)
+        excluded = set(self._get_bonded_atom_pairs(topology)) | set(bonded_13) | set(bonded_14)
 
-        # close atom pair indices excluding bonded (1-2), 1-3, and 1-4
-        close_atoms = [(i, j) for i, j in zip(*close_atom_pair_indices) if not ((i,j) in bonded or (i,j) in bonded_13 or (i,j) in bonded_14)]
+        # close atom pairs (d < threshold) excluding bonded (1-2), 1-3, and 1-4
+        close_atoms = []
+        for i, j in candidate_pairs:
+            d = float(np.linalg.norm(positions_A[i] - positions_A[j]))
+            if d < threshold and (i, j) not in excluded:
+                close_atoms.append((i, j, d))
 
         logger.info(f"  close atom pairs (distance < {threshold} A): {len(close_atoms)}")
-        for i, j in close_atoms:
-            a1 = list(topology.atoms())[i]
-            a2 = list(topology.atoms())[j]
+        atoms = list(topology.atoms())
+        for i, j, d in close_atoms:
+            a1 = atoms[i]
+            a2 = atoms[j]
             a1_id = f'{a1.residue.name:<4} {a1.residue.id:<4} {a1.name:<4}'
             a2_id = f'{a2.residue.name:<4} {a2.residue.id:<4} {a2.name:<4}'
-            d = distances_matrix[i, j] # Get actual distance for reporting
             logger.info(f"  {a1_id} & {a2_id}: {d:.3f} A")
 
 
