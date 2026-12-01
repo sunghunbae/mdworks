@@ -2,7 +2,8 @@ from pathlib import Path
 from io import StringIO
 from importlib.metadata import version
 
-from pdbfixer import PDBFixer  
+from pdbfixer import PDBFixer
+from openmm import app
 from pdb2pqr.main import main_driver, build_main_parser
 
 import shutil
@@ -147,7 +148,10 @@ class ReadyPipeline:
         self.fixer.addMissingAtoms()
 
         fixed_receptor_pdb = f"{self.prefix}_X.pdb"
-        self.editor.write(fixed_receptor_pdb)
+        # write the PDBFixer result (not the unfixed Gemmi structure).
+        # OpenMM also writes a complete CRYST1 record (with Z) that PDB2PQR can parse.
+        with open(fixed_receptor_pdb, "w") as f:
+            app.PDBFile.writeFile(self.fixer.topology, self.fixer.positions, f, keepIds=True)
         logger.info(f"  PDBFixer fixed heavy atoms and saved to {fixed_receptor_pdb}")
 
         
@@ -167,7 +171,18 @@ class ReadyPipeline:
 
         parser = build_main_parser()
         parsed_pdb2pqr_args = parser.parse_args(pdb2pqr_args)
-        main_driver(parsed_pdb2pqr_args)
+        # main_driver() calls logging.basicConfig(), which attaches a handler to the
+        # root logger; mdworks loggers propagate to root, so every later message would
+        # be printed twice. Keep PDB2PQR's output while it runs, then detach its handler.
+        root_logger = logging.getLogger()
+        root_handlers = list(root_logger.handlers)
+        try:
+            main_driver(parsed_pdb2pqr_args)
+        finally:
+            for handler in root_logger.handlers[:]:
+                if handler not in root_handlers:
+                    root_logger.removeHandler(handler)
+                    handler.close()
         logger.info(f"  PDB2PQR saved protonated receptor to {protonated_receptor_pdb}")
 
         
