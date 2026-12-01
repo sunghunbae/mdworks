@@ -72,6 +72,9 @@ class LigandFixer:
                 pdb_mol = Chem.MolFromPDBBlock(self.mol_pdb_block, removeHs=False, sanitize=False)
                 self.mol_smiles = smiles
                 self.mol_target = AllChem.AssignBondOrdersFromTemplate(template_mol, pdb_mol)
+                # AssignBondOrdersFromTemplate leaves molecules without non-single bonds
+                # unsanitized (no ring info), so MMFF typing failed for e.g. sugars, amines
+                Chem.SanitizeMol(self.mol_target)
                 # Assign correct bond orders from the SMILES template to the 3D PDB coordinates
             except ValueError as e:
                 raise ValueError(f"Could not map SMILES to PDB coordinates. Ensure atom counts/types match: {e}")
@@ -132,23 +135,33 @@ class LigandFixer:
         assert self.mol_source is not None, "Source molecule is not set"
         assert self.mol_target is not None, "Target molecule is not set"
 
-        # Use SMARTS with any bonds (~), built from a copy so that
-        # self.mol_target keeps its bond orders and aromaticity
-        query_mol = Chem.RWMol(self.mol_target)
-        for b in query_mol.GetBonds():
-            b.SetBondType(Chem.BondType.SINGLE)
-            b.SetIsAromatic(False)
-        for a in query_mol.GetAtoms():
-            a.SetIsAromatic(False)
+        def _connectivity_only(mol: Chem.Mol) -> Chem.Mol:
+            # copy keeps atom indices (a SMARTS round-trip does not: MolToSmarts writes
+            # atoms in traversal order, so query atom i was not target atom i)
+            m = Chem.RWMol(mol)
+            for b in m.GetBonds():
+                b.SetBondType(Chem.BondType.SINGLE)
+                b.SetIsAromatic(False)
+            for a in m.GetAtoms():
+                a.SetIsAromatic(False)
+                a.SetFormalCharge(0) # PDB charges are often missing
+                a.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+                a.SetNoImplicit(True)
+                a.SetNumExplicitHs(0)
+            m.UpdatePropertyCache(strict=False)
+            Chem.FastFindRings(m)
+            return m
 
-        # replace single bonds '-' only outside [...] atom primitives, where '-' is a charge
-        smarts = re.sub(r"-(?![^\[]*\])", "~", Chem.MolToSmarts(query_mol))
-        query = Chem.MolFromSmarts(smarts)
-        
-        match = self.mol_source.GetSubstructMatch(query)
-        if not match:
+        query = _connectivity_only(self.mol_target)   # query atom i == target atom i
+        source = _connectivity_only(self.mol_source)  # source atom j == mol_source atom j
+        matches = source.GetSubstructMatches(query, uniquify=False, useChirality=False, maxMatches=10000)
+        if not matches:
             raise ValueError("No connectivity match found")
-            
+
+        # symmetric groups give several matches; when the target already follows the
+        # source atom order (SMILES template branch) the identity is the correct one
+        identity = tuple(range(query.GetNumAtoms()))
+        match = identity if identity in matches else matches[0]
         return dict(enumerate(match))
     
     
