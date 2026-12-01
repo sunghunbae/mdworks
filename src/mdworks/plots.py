@@ -54,9 +54,11 @@ class MDAnalyzer:
         ligands : dict
             { key : MDAnalysis selection string for ligand, ...}
         """
-        self.receptors = receptors
-        self.ligands = ligands
+        self.receptors : dict = {}
+        self.ligands : dict = {}
         self.complex = None
+        self.protein = None # AtomGroup: union of receptor selections
+        self.ligand = None  # AtomGroup: union of ligand selections
         
         self.topology = topology
         self.trajectory = trajectory
@@ -113,10 +115,15 @@ class MDAnalyzer:
             atomgroup = self.u.select_atoms(self.selection)
             assert len(atomgroup) > 5, "5 or more atoms must be selected to superimpose"
             logger.info(f"✓ superimposing {self.selection} ({len(atomgroup)} atoms)")
+        else:
+            # no receptor key given: fit on the selection over the whole system
+            # (an empty selection made calculate_rmsd() fail)
+            self.selection = selection
             
         
     def set_receptors(self, receptors: dict | None) -> None:
         if isinstance(receptors, dict):
+            self.receptors = receptors
             self.labels += list(receptors.keys())
             self.groupselections += list(receptors.values())
             logger.info(f"✓ Receptor(s):")
@@ -126,6 +133,7 @@ class MDAnalyzer:
     
     def set_ligands(self, ligands: dict | None) -> None:
         if isinstance(ligands, dict):
+            self.ligands = ligands
             self.labels += list(ligands.keys())
             self.groupselections += list(ligands.values())
             logger.info(f"✓ Ligand(s):")
@@ -133,11 +141,24 @@ class MDAnalyzer:
                 logger.info(f"✓   key: {k} atoms: {len(self.u.select_atoms(e))}")
 
     
+    def _union(self, selections: dict) -> "mda.AtomGroup":
+        """Union of MDAnalysis selection strings (empty AtomGroup if none)."""
+        if not selections:
+            return self.u.atoms[[]]
+        return self.u.select_atoms(' or '.join(f'({e})' for e in selections.values()))
+
+
     def set_complex(self) -> None:
         if self.groupselections:
-            complex_expr = ' or '.join(self.groupselections)
+            complex_expr = ' or '.join(f'({e})' for e in self.groupselections)
             self.complex = self.u.select_atoms(complex_expr)
             logger.info(f"✓ Complex (Receptor(s)+Ligand(s)): {len(self.complex)} atoms")
+        # protein = all receptor selections ('protein' if no receptor is given),
+        # ligand = all ligand selections (empty if no ligand is given)
+        self.protein = self._union(self.receptors) if self.receptors \
+            else self.u.select_atoms('protein')
+        self.ligand = self._union(self.ligands)
+        logger.info(f"✓ Protein: {len(self.protein)} atoms, Ligand: {len(self.ligand)} atoms")
 
 
     def set_figure(self, 
@@ -381,6 +402,13 @@ class MDAnalyzer:
 
         return time_ns, rg_values
 
+    def _rmsd_per_frame(self) -> np.ndarray:
+        """RMSD (Å) of the fitted selection for each frame (calculate_rmsd() column 0)."""
+        if self.rmsd_values is None:
+            self.calculate_rmsd()
+        return self.rmsd_values[:, 0]
+
+
     def calculate_free_energy_landscape(self, rmsd_values=None, rg_values=None, bins=50, temperature=300):
         """
         Calculate Free Energy Landscape using RMSD and Rg
@@ -399,7 +427,7 @@ class MDAnalyzer:
         logger.info("Calculating Free Energy Landscape...")
 
         if rmsd_values is None:
-            _, rmsd_values = self.calculate_rmsd()
+            rmsd_values = self._rmsd_per_frame()
         if rg_values is None:
             _, rg_values = self.calculate_rg()
 
@@ -424,7 +452,7 @@ class MDAnalyzer:
 
     def plot_free_energy_landscape(self, save_path="fel.png", temperature=300):
         """Plot Free Energy Landscape and identify global minimum frame"""
-        _, rmsd_values = self.calculate_rmsd()
+        rmsd_values = self._rmsd_per_frame()
         _, rg_values = self.calculate_rg()
 
         fel, xedges, yedges = self.calculate_free_energy_landscape(
@@ -618,7 +646,7 @@ class MDAnalyzer:
         # Binding Energy
         if len(self.ligand) > 0:
             self.plot_binding_energy(f"{output_prefix}_binding_energy.png")
-            self.plot_protein_ligand_distance(f"{output_prefix}_pl_distance.png")
+            self.plot_pl_distance(f"{output_prefix}_pl_distance.png")
         else:
             logger.info("\n⚠ Skipping binding energy and distance calculations (no ligand detected)")
 
