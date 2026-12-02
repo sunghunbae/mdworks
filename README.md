@@ -159,6 +159,5 @@ simulations (`mdworks equi --time-scale 0.001`) and are skipped when OpenMM, ope
 openmmforcefields or openmmtools are not installed.
 
 ```sh
-# requires pytest (not a pixi dependency yet), e.g. `pixi add pytest`
-$ pytest test -v
+$ pixi run pytest test -v
 ```

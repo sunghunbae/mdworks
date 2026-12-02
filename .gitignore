@@ -11,6 +11,9 @@ __pycache__/
 .ipynb_checkpoints/
 */.ipynb_checkpoints/*
 
+# outputs of notebooks/equilibrium-md-alanine
+notebooks/alanine_run/
+
 # build
 dist/
 build/

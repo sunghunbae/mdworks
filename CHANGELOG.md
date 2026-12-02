@@ -1,3 +1,21 @@
+## 0.29.0
+- [CLI] faster startup: heavy libraries are imported lazily, only by the command that needs them (`mdworks --help` ~1.3 s -> ~0.4 s)
+- [`cifinfo`/`cif2seq`] mmCIF helpers use gemmi instead of Biopython (same results; reads .cif.gz); `biopython` is no longer a dependency
+- [`cif2seq`] missing N/C-terminal residues are shown as `-` too (Biopython's local alignment dropped them)
+- [`equi`] added `--time-scale` to scale all stage times (e.g. 0.001 for a quick test)
+- [`relax`/`equi`/`prod`] `--platform CPU`, or a missing CUDA/OpenCL platform, now uses the OpenMM CPU platform instead of Reference
+- [`build`] the ligand SDF is found when building from the relaxed structure (`x_complex_relaxed.pdb.gz`)
+- [`split`] fixed crash; gzipped output files get a `.gz` extension
+- [`pdb2cif`/`cif2pdb`] output names no longer end with `_` (`x.cif.gz` instead of `x_.cif.gz`)
+- [`ready`] added `--ligand-max-displacement` (default 0.2 A) for the restrained MMFF ligand optimization
+- [`ready`] fixed ligand atom mapping that scrambled ligand coordinates, kept ligand bond orders/charges, ligand step without obabel when a SMILES is given, receptor written from the PDBFixer result, no duplicated log lines
+- [`Editor`] `merge()` renames clashing chain ids
+- [`ValidComplex`/protocols] fixes for state/complex loading, logger handlers, barostat temperature, stage settings, positional restraints and clash check
+- [`Diagnosis`/`MDAnalyzer`] fixed crashes (close contacts, FEL, complete analysis) and frame times
+- docstrings for all modules, classes and functions; README examples fixed
+- tests: `test/test_cli.py` runs every CLI workflow on the toy system `test/toy.pdb` (2RAP P-loop + GTP); `pytest` added to the pixi dependencies
+- notebook `equilibrium-md-alanine`: writes to `notebooks/alanine_run`, passes the platform to `Production`
+
 ## 0.26.2
 - [`ready`] automatically correct non-standard chaid id (ex. A-2 to B)
 - [`ready`] set `--separate-hetgen` as False by default
