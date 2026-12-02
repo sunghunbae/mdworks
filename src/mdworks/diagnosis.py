@@ -1,3 +1,5 @@
+"""Diagnose unstable OpenMM simulations (NaN, extreme forces/velocities, close contacts)."""
+
 __all__ = ['Diagnosis',]
 
 from openmm import unit
@@ -9,18 +11,35 @@ logger = logging.getLogger(__name__)
 
 
 class Diagnosis:
+    """Inspect an OpenMM simulation state and log likely causes of instability."""
+
     def __init__(self, simulation, topology, positions):
+        """Store the simulation to examine.
+
+        Args:
+            simulation (openmm.app.Simulation): simulation to examine.
+            topology (openmm.app.Topology): topology matching the simulation system.
+            positions: initial positions (kept for reference; examine() uses the
+                current context state).
+        """
         self.simulation = simulation
         self.topology = topology
         self.positions = positions
 
 
     def get_runtime_precision(self) -> str:
+        """Return the platform precision of the context (e.g. 'single', 'mixed', 'double')."""
         platform = self.simulation.context.getPlatform()
         return platform.getPropertyValue(self.simulation.context, "Precision")
 
 
     def examine(self) -> None:
+        """Check the current state and log a report with recommendations.
+
+        Reports atoms with NaN positions/velocities/forces, forces > 10000 kJ/mol/nm,
+        velocities > 100 nm/ps, atom pairs closer than 0.05 nm, and repartitioned
+        (> 3 Da) hydrogens that have extreme or NaN forces.
+        """
         state = self.simulation.context.getState(
             getPositions=True, 
             getVelocities=True, 

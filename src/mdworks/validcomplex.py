@@ -1,3 +1,5 @@
+"""ValidComplex: build a valid protein/ligand complex and its OpenMM system."""
+
 __all__ = ['ValidComplex',]
 
 import io
@@ -218,6 +220,16 @@ class ValidComplex(SimFileIO):
 
 
     def _add_posres(self, k: float = 1000.0, exclude: Iterable | None = None) -> None:
+        """Add harmonic positional restraints on heavy atoms (CustomExternalForce, periodic).
+
+        Hydrogens, atoms without element, solvent and divalent ion residues are not
+        restrained; restrained atom indices are appended to `self.restrained`.
+
+        Args:
+            k (float, optional): force constant in kJ/mol/nm^2. Defaults to 1000.0.
+            exclude (Iterable | None, optional): residues to skip as
+                (chain id, residue name, residue number) tuples. Defaults to None.
+        """
         # create a positional restraint force
         force = CustomExternalForce("k*periodicdistance(x, y, z, x0, y0, z0)^2")
         force.addGlobalParameter("k", k * unit.kilojoules_per_mole / unit.nanometer**2)
@@ -497,11 +509,19 @@ class ValidComplex(SimFileIO):
                 
 
     def _get_bonded_atom_pairs(self, topology) -> list:
+        """Return the 1-2 (bonded) atom index pairs of `topology` as sorted tuples."""
         bonded_12 = [tuple(sorted([bond.atom1.index, bond.atom2.index])) for bond in topology.bonds()]
         return bonded_12
     
 
     def _get_13_14_atom_pairs(self, topology) -> tuple:
+        """Return the 1-3 and 1-4 atom index pairs of `topology`.
+
+        Pairs that are also closer through another path (e.g. in rings) are excluded.
+
+        Returns:
+            tuple: (list of 1-3 pairs, list of 1-4 pairs), each pair a sorted tuple.
+        """
         # Step 1: Build an adjacency list (1-2 bonds)
         adj = {}
         for bond in topology.bonds():
@@ -589,6 +609,7 @@ class ValidComplex(SimFileIO):
 
 
     def _check_ligand_topology(self, topology) -> None:
+        """Log the number of atoms and bonds in `topology` (sanity check for the ligand)."""
         indices = {a.index for a in topology.atoms()}
         bonds = [b for b in topology.bonds() if b.atom1.index in indices and b.atom2.index in indices]
         logger.info(f"checking ligand topology: atoms={len(indices)} bonds={len(bonds)}")  

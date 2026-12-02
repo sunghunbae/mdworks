@@ -40,32 +40,33 @@ $ mdworks --help
 
 $ mdworks ready --help
 
-# fix input PDB using PDBFixer and PDB2PQR
-$ mdworks ready input.pdb --ligand UNL
+# fix input PDB using PDBFixer and PDB2PQR; the ligand (residue name UNL) is extracted,
+# its bond orders are assigned (from --ligand-smiles or Open Babel) and it is merged back
+# -> input_complex.cif (also input_UNL.pdb / .sdf / .smi)
+$ mdworks ready input.pdb --ligand-name UNL
+$ mdworks ready input.pdb --ligand-name UNL --ligand-smiles "$(cat input_UNL.smi)"
 
-# guess SMILES from a ligand PDB
-$ mdworks guess input_UNL.pdb
-
-# cut input PDB to reduce system size for MD
-$ mdworks cut input_complex.pdb A:1-46,A:288-298
+# optional: keep only selected residues to reduce system size for MD
+# (--invert deletes everything that is NOT selected)
+$ mdworks delete input_complex.cif A:1-46,A:288-298,C --invert
 
 $ mdworks relax --help
 
 # run restrained energy minimization (with implicit solvent)
-# partial charges are assigned with AM1-BCC by default
-$ mdworks relax input_complex_cut.pdb --smiles `cat input_UNL.smi`
+# ligand partial charges: --charge nagl (default), am1bcc, gasteiger, mmff94, mmff94s
+$ mdworks relax input_complex.cif
 
-# build a MD system with explicit solvent
-$ mdworks build input_complex_cut_relaxed.pdb.gz --smiles `cat input_UNL.smi`
+# build a MD system with explicit solvent (use the structure written by relax)
+$ mdworks build input_complex_relaxed.pdb.gz
 
 # run multi-stage equilibration MD simulations
-$ mdworks equi input_complex_cut_relaxed.pdb.gz
+$ mdworks equi input_complex_relaxed.pdb.gz
 
 # run production MD simulations
-$ mdworks prod --time 5.0 input_complex_cut_relaxed.pdb.gz
+$ mdworks prod --time 5.0 input_complex_relaxed.pdb.gz
 
 # extend production MD simulations
-$ mdworks prod --time 10.0 input_complex_cut_relaxed.pdb.gz
+$ mdworks prod --time 10.0 input_complex_relaxed.pdb.gz
 # Since 5.0 ns production simulation has been already completed,
 # only remaining 5.0 ns production simulation will be conducted.
 # The trajectories will be appended to the production .dcd file.
@@ -77,13 +78,11 @@ $ mdworks prod --time 10.0 input_complex_cut_relaxed.pdb.gz
 from mdworks import ValidComplex
 from mdworks.protocol import Equilibrium
 
+# e.g. the input_complex.cif written by `mdworks ready`
 vc = ValidComplex('protein_ligand_complex.cif')
 
-# fix ligand stereochemistry
-vc.fix_ligand(`target_SMILES`)
-
-# am1bcc charges
-vc.assign_ligand_charges()
+# ligand partial charges ('nagl', 'am1bcc', 'gasteiger', 'mmff94', 'mmff94s')
+vc.assign_ligand_charges(partial_charge_method='nagl')
 
 # build openmm system
 vc.build()

@@ -1,12 +1,16 @@
+"""Command-line interface of mdworks (``mdworks`` entry point, built with cyclopts).
+
+Heavy dependencies (RDKit, Gemmi, OpenMM, PDBFixer, PDB2PQR, OpenFF, openmmtools) are
+imported inside each command, so ``mdworks --help`` and light commands start quickly
+and only the libraries a command actually needs are loaded.
+"""
+
 import shutil
 import cyclopts
-import mdworks.mmcif as mmcif
-
-from mdworks import Editor, ReadyPipeline, ValidComplex 
-from mdworks.protocol import Relax, Equilibrium, Desmond, Production
 
 
 def _get_version() -> str:
+    """Return the installed mdworks version (used by ``mdworks --version``)."""
     from mdworks import __version__
     return __version__
 
@@ -27,6 +31,8 @@ def cifinfo(filename: str, /):
     filename: str
         Input .cif filename.
     """
+    from mdworks import mmcif
+
     mmcif.info(filename)
 
 
@@ -42,16 +48,11 @@ def cif2seq(filename: str, /):
     filename: str
         Input .cif filename.
     """
-    from Bio import Align
+    import gemmi
+    from mdworks import mmcif
 
     coor_seq = mmcif.get_residue_poly_sequences(filename)
     auth_seq = mmcif.get_entity_poly_sequences(filename)
-
-    aligner = Align.PairwiseAligner()
-    aligner.mode = 'local'
-    aligner.match_score = 1.0
-    aligner.open_gap_score = -1
-    aligner.extend_gap_score = 0
 
     # Align the full (entity) sequence with the coordinate sequence of each chain.
     # Both dicts are keyed by chain id; get_entity_poly_sequences falls back to
@@ -60,13 +61,17 @@ def cif2seq(filename: str, /):
         if chain_id not in auth_seq or not seq:
             print(f'chain {chain_id}: no full sequence to align')
             continue
-        alignment = aligner.align(auth_seq[chain_id], seq)[0]
+        # Gemmi pairwise alignment (Needleman-Wunsch with free end gaps); unlike the
+        # former Biopython local alignment it keeps the termini, so missing N/C-terminal
+        # residues are shown as '-' as well.
+        full_seq = auth_seq[chain_id]
+        result = gemmi.align_string_sequences(list(full_seq), list(seq), [])
         print(f'chain {chain_id}')
-        print(alignment[0])
-        print(alignment[1])
-        print(f'aligner algorithm= {aligner.algorithm}')
-        print(f'  length={alignment.length}')
-        print(f'  aligned={alignment.aligned}')
+        print(result.add_gaps(full_seq, 1))
+        print(result.add_gaps(seq, 2))
+        print(f'  cigar={result.cigar_str()}')
+        print(f'  length={len(full_seq)} matches={result.match_count} '
+              f'identity={result.calculate_identity():.1f}%')
 
     ligand = mmcif.get_nonpoly_chains_and_residues(filename)
     print(ligand)
@@ -82,6 +87,8 @@ def cif2pdb(filename: str, /):
         Input .cif filename.
     """
     print(f'converting {filename} to .pdb')
+    from mdworks.editor import Editor
+
     Editor.load(filename).write(format='pdb')
 
 
@@ -95,6 +102,8 @@ def pdb2cif(filename: str, /):
         Input .cif filename.
     """
     print(f'converting {filename} to .cif')
+    from mdworks.editor import Editor
+
     Editor.load(filename).write(format='cif')
 
 
@@ -107,6 +116,8 @@ def peek(filename: str, /):
     filename: str
         Input .pdb or .cif filename.
     """
+    from mdworks.editor import Editor
+
     Editor.load(filename).summary()
 
 
@@ -126,6 +137,8 @@ def delete(filename: str, selection: str = "", /, *, tag: str = 'del', invert: b
     invert: bool
         Invert selection
     """
+    from mdworks.editor import Editor
+
     Editor.load(filename).select(expr=selection).delete(invert=invert).write(tag=tag,compress=True)
 
 
@@ -142,6 +155,8 @@ def reorder(filename: str, /, *, tag: str = 'ord'):
     tag: str
         Output tag
     """
+    from mdworks.editor import Editor
+
     Editor.load(filename).reorder_chains().write(tag=tag)
 
 
@@ -158,6 +173,8 @@ def rename(filename: str, subs: str, /, *, tag: str = 'ren'):
     tag: str
         Output tag
     """
+    from mdworks.editor import Editor
+
     Editor.load(filename).rename(subs= subs).write(tag=tag)
 
 
@@ -170,6 +187,8 @@ def split(filename: str, /):
     filename: str
         Input .pdb or .cif filename.
     """
+    from mdworks.editor import Editor
+
     Editor.load(filename).write(split=True)
 
 
@@ -218,6 +237,8 @@ def ready(
     ph: float
         Target pH for protonation
     """
+    from mdworks.ready import ReadyPipeline
+
     ReadyPipeline(
         in_file= filename,
         ligand_resname= ligand_name,
@@ -280,6 +301,9 @@ def relax(
     devices: str
         GPU devices for the simulation (e.g., '0', '0,1')
     """
+    from mdworks.validcomplex import ValidComplex
+    from mdworks.protocol.relax import Relax
+
     vc = ValidComplex(filename)
     vc.assign_ligand_charges(partial_charge_method=charge)
     # if we use 'import' for ligand charges, ligand chain id and residue number are unknown and will be
@@ -341,6 +365,8 @@ def build(
         Hydrogen mass factor.
     """    
 
+    from mdworks.validcomplex import ValidComplex
+
     vc = ValidComplex(filename)
     vc.assign_ligand_charges(partial_charge_method= charge)
     # vc.save_protein()
@@ -363,6 +389,7 @@ def equi(
     /,
     *,
     desmond: bool = False,
+    time_scale: float = 1.0,
     temperature: float = 300.0,
     pressure: float = 1.0,
     workdir: str = ".",
@@ -377,6 +404,8 @@ def equi(
         Filename (.pdb, .pdb.gz, .cif, .cif.gz) for prefix
     desmond: bool
         Use Desmond-like protocol
+    time_scale: float
+        Multiply every stage time by this factor (e.g. 0.001 for a quick test)
     temperature: float
         Temperature in Kelvin
     pressure: float
@@ -389,6 +418,8 @@ def equi(
         GPU devices for the simulation (e.g., '0', '0,1')
     """
     if desmond:
+        from mdworks.protocol.desmond import Desmond
+
         md = Desmond(
             filename,
             temperature=temperature,
@@ -396,8 +427,11 @@ def equi(
             workdir=workdir,
             platform=platform,
             devices=devices,
+            time_scale=time_scale,
         )
     else:
+        from mdworks.protocol.equilibrium import Equilibrium
+
         md = Equilibrium(
             filename,
             temperature=temperature,
@@ -405,6 +439,7 @@ def equi(
             workdir=workdir,
             platform=platform,
             devices=devices,
+            time_scale=time_scale,
         )
     md.run()
 
@@ -455,6 +490,8 @@ def prod(
     devices: str
         GPU devices for the simulation (e.g., '0', '0,1')
     """
+    from mdworks.protocol.production import Production
+
     md = Production(
         filename,
         temperature=temperature,

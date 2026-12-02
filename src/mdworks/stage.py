@@ -1,9 +1,20 @@
+"""Per-stage settings (temperature, restraints, time, timestep, ...) of multi-stage MD."""
+
 from rich.console import Console
 from rich.table import Table
 
 
 class StageSetting:
+    """Ordered list of stage settings; each new stage inherits from the previous one.
+
+    Every stage is a dict with the keys temperature (K), friction (1/ps), frequency
+    (barostat frequency or None for NVT), posres_k (kJ/mol/nm^2), hmr, ps (stage time),
+    fs (timestep), plus derived keys `_delta_temperature`, `_delta_posres_k` (change from
+    the previous stage, used for ramps) and `_total_ps` (elapsed time at the stage end).
+    """
+
     def __init__(self):
+        """Create an empty list of stages."""
         self.settings = []
     
     def add_stage(self, **params):
@@ -36,15 +47,19 @@ class StageSetting:
         self.settings.append(curr_state)
     
     def __getitem__(self, index):
+        """Return the settings dict of stage `index`."""
         return self.settings[index]
     
     def __len__(self):
+        """Return the number of stages."""
         return len(self.settings)
     
     def __repr__(self):
+        """Return a string representation of all stage settings."""
         return f"StageSetting({self.settings})"
     
     def show(self):
+        """Print the stage settings as a rich table."""
         columns = {
             'temperature': 'Temperature(K)',
             'frequency': 'BarostatFrequency',

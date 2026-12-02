@@ -1,3 +1,5 @@
+"""Editor: chainable Gemmi-based structure editing, plus RDKit ligand fixing (LigandFixer)."""
+
 from __future__ import annotations
 
 __all__ = ['Editor',]
@@ -23,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 
 class LigandFixer:
+    """Assign bond orders to a ligand from SMILES/obabel and optimize it with restrained MMFF."""
+
     def __init__(self, 
                  max_displacement: float = 0.2,
                  k: float = 1000.0,
@@ -53,6 +57,15 @@ class LigandFixer:
 
 
     def _ligand_convert_pdb_to_smiles(self, smiles: str = "", obabel: str = shutil.which("obabel")) -> None:
+        """Build the source (PDB) and target (bond-ordered) RDKit molecules of the ligand.
+
+        Writes `<prefix>_<resname>.pdb` and `.smi`. The bond orders come from `smiles`
+        when given, otherwise they are perceived with obabel.
+
+        Args:
+            smiles (str, optional): ligand SMILES template. Defaults to "".
+            obabel (str, optional): path to the obabel executable. Defaults to the one in PATH.
+        """
         pdbfile = f"{self.prefix}_{self.mol_resname}.pdb"
         smifile = f"{self.prefix}_{self.mol_resname}.smi"
         assert self.mol_pdb_block, "Molecule PDB block is not set"
@@ -139,6 +152,7 @@ class LigandFixer:
         assert self.mol_target is not None, "Target molecule is not set"
 
         def _connectivity_only(mol: Chem.Mol) -> Chem.Mol:
+            """Return an index-preserving copy with only single bonds and no stereo/charge/H info."""
             # copy keeps atom indices (a SMARTS round-trip does not: MolToSmarts writes
             # atoms in traversal order, so query atom i was not target atom i)
             m = Chem.RWMol(mol)
@@ -324,6 +338,14 @@ class Editor(LigandFixer):
                  model_index: int = 0,
                  prefix: str = '',
                  quiet: bool = False):
+        """Wrap a gemmi.Structure.
+
+        Args:
+            structure (gemmi.Structure | None, optional): structure to edit. Defaults to None.
+            model_index (int, optional): model edited by the methods. Defaults to 0.
+            prefix (str, optional): output/log file prefix. Defaults to ''.
+            quiet (bool, optional): log to file only. Defaults to False.
+        """
         super().__init__()
         self.structure = structure
         self.model_index = model_index
@@ -369,6 +391,7 @@ class Editor(LigandFixer):
 
     
     def show_entity(self) -> None:
+        """Log each entity (type, polymer type, start of sequence) and its subchains."""
         for e in self.structure.entities:
             logger.info(f"entity {e.name} ({e.entity_type}) {e.polymer_type} {e.full_sequence[:5]}...")
             for subchain in e.subchains:
@@ -376,6 +399,7 @@ class Editor(LigandFixer):
 
 
     def remove_altloc(self) -> "Editor":
+        """Keep the first alternative conformation of every atom (gemmi) and return self."""
         # This mutates the structure object, keeping 'A' (or first) 
         # and setting all remaining altloc characters to blank
         self.structure.remove_alternative_conformations()
@@ -516,6 +540,7 @@ class Editor(LigandFixer):
 
 
     def extract(self) -> "Editor":
+        """Return a new Editor holding a copy of the current selection."""
         return Editor(self.sel.copy_structure_selection(self.structure), 
                       self.model_index,
                       self.prefix,
@@ -523,6 +548,14 @@ class Editor(LigandFixer):
     
 
     def delete(self, invert: bool = False) -> "Editor":
+        """Remove the selected atoms (or the non-selected ones) and rebuild entities.
+
+        Args:
+            invert (bool, optional): remove everything that is NOT selected. Defaults to False.
+
+        Returns:
+            Editor: self.
+        """
         if invert:
             self.sel.remove_not_selected(self.model)
             logger.info("remove NOT selected")
@@ -566,12 +599,14 @@ class Editor(LigandFixer):
     
 
     def to_mmcif_str(self) -> str:
+        """Return the structure as an mmCIF string."""
         cif_doc = self.structure.make_mmcif_document()
         cif_string = cif_doc.as_string()
         return cif_string
 
 
     def to_pdb_str(self) -> str:
+        """Return the structure as a PDB string."""
         pdb_string = self.structure.make_pdb_string()
         return pdb_string
 
@@ -582,10 +617,12 @@ class Editor(LigandFixer):
 
     @property
     def model(self) -> gemmi.Model:
+        """The gemmi.Model being edited (`structure[model_index]`)."""
         return self.structure[self.model_index]
 
 
     def chain_names(self) -> list[str]:
+        """Return the chain names of the edited model in order."""
         return [c.name for c in self.model]
 
 
@@ -619,6 +656,7 @@ class Editor(LigandFixer):
 
 
     def _get_chain(self, chain_id: str) -> gemmi.Chain:
+        """Return the chain `chain_id`; raise KeyError if it does not exist."""
         chain = self.model.find_chain(chain_id)
         if chain is None:
             raise KeyError(
@@ -628,11 +666,13 @@ class Editor(LigandFixer):
 
 
     def _get_residue(self, chain_id: str, seqid: str) -> gemmi.Residue:
+        """Return the single residue `seqid` (e.g. '52' or '52A') of chain `chain_id`."""
         return self.model.sole_residue(chain_id, gemmi.SeqId(str(seqid)))
 
 
     @staticmethod
     def _chain_id_order(char):
+        """Sort key for chain ids: uppercase, then lowercase, then digits, then others."""
         if char.isupper():
             return (0, char)  # Highest priority (0)
         elif char.islower():
@@ -644,11 +684,13 @@ class Editor(LigandFixer):
 
 
     def _get_unused_chain_ids(self) -> list[str]:
+        """Return the standard chain ids not used in the model, in _chain_id_order."""
         chain_ids = set(self.chain_names())
         return sorted(list(set(self.std_chain_ids) - chain_ids), key=Editor._chain_id_order)
 
 
     def _reset_residue_flag(self):
+        """Clear `residue.flag` of every residue in the model."""
         # Reset flags first — they persist across runs/selections.
         for chain in self.model:
             for residue in chain:
@@ -656,6 +698,7 @@ class Editor(LigandFixer):
 
 
     def _count_sel(self) -> dict:
+        """Return {chain name: number of selected residues} for chains with a selection."""
         c = {}
         for chain in self.sel.chains(self.model):
             c[chain.name] = 0
@@ -816,11 +859,13 @@ class Editor(LigandFixer):
 
 
     def rename_residue(self, chain_id: str, old_seqid: str, new_seqid: str) -> "Editor":
+        """Change the residue number of one residue and return self."""
         residue = self._get_residue(chain_id, old_seqid)
         residue.seqid = gemmi.SeqId(str(new_seqid))
         return self
     
     def rename_chain(self, old_id: str, new_id: str) -> "Editor":
+        """Rename chain `old_id` to `new_id` (no conflict check) and return self."""
         chain = self._get_chain(old_id)
         chain.name = new_id
         return self
@@ -852,16 +897,19 @@ class Editor(LigandFixer):
 
 
     def remove_waters(self) -> "Editor":
+        """Remove waters from the model and return self."""
         self.model.remove_waters()
         return self
 
 
     def remove_ligands_and_waters(self) -> "Editor":
+        """Remove ligands and waters from the model and return self."""
         self.model.remove_ligands_and_waters()
         return self
 
 
     def remove_hydrogens(self) -> "Editor":
+        """Remove hydrogen atoms from the model and return self."""
         self.model.remove_hydrogens()
         return self
 
@@ -967,6 +1015,7 @@ class Editor(LigandFixer):
 
 
     def summary(self) -> None:
+        """Print models, chains (residue count, first/last residue) and non-standard residues."""
         lines = []
         for model_idx, model in enumerate(self.structure, start=1):
             lines.append(f"model {model_idx}")

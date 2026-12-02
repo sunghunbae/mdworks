@@ -1,26 +1,50 @@
+"""mmCIF helpers: sequences, non-polymer residues and quick information (Gemmi based).
+
+These functions used to rely on Biopython (MMCIFParser, MMCIF2Dict, seq1); they now use
+Gemmi only, which also reads gzipped files (.cif.gz) directly.
+"""
+
 from pathlib import Path
 from collections import defaultdict
 import logging
-import Bio
 
-from Bio import Align
-from Bio.PDB.MMCIFParser import MMCIFParser
-from Bio.PDB.MMCIF2Dict import MMCIF2Dict
-from Bio.SeqUtils import seq1
-
-from pdbfixer import PDBFixer
-from openmm import (
-    app,
-    unit,
-    LangevinIntegrator,
-    CustomExternalForce,
-)
+import gemmi
 
 
 logger = logging.getLogger(__name__)
 
 
+# Three-letter -> one-letter codes, equivalent to Biopython's
+# Bio.Data.PDBData.protein_letters_3to1_extended (used by Bio.SeqUtils.seq1).
+_PROTEIN_3TO1_EXTENDED = {
+    "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C", "GLN": "Q", "GLU": "E",
+    "GLY": "G", "HIS": "H", "ILE": "I", "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F",
+    "PRO": "P", "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
+    "ASX": "B", "GLX": "Z", "XAA": "X", "XLE": "J", "SEC": "U", "PYL": "O",
+}
+
+# Mapping used for coordinate (ATOM record) sequences; same as the former
+# seq1(resname, custom_map={"SEC": "C", "MSE": "M"}).
+_COORD_3TO1 = {**_PROTEIN_3TO1_EXTENDED, "SEC": "C", "MSE": "M"}
+
+# Mapping used for _entity_poly_seq (full) sequences.
+_ENTITY_3TO1 = {**_PROTEIN_3TO1_EXTENDED, "MSE": "M"}
+
+
 def convert_to_pdb(infile: str, find_missing_residues: bool = False) -> None:
+    """Fix, solvate and minimize a protein with PDBFixer/OpenMM and save it without solvent.
+
+    Missing heavy atoms and hydrogens are added, the system is solvated (1 nm padding,
+    0.15 M salt), and minimized with Amber14 and 1000 kJ/mol/nm^2 heavy-atom restraints.
+    The result is written to `<parent>/<prefix>_minimized.pdb`. Ligands are not handled.
+
+    Args:
+        infile (str): input .pdb or .cif filename.
+        find_missing_residues (bool, optional): also build missing residues. Defaults to False.
+    """
+    from pdbfixer import PDBFixer
+    from openmm import app, unit, LangevinIntegrator, CustomExternalForce
+
     fixer = PDBFixer(infile)
 
     prefix = Path(infile).stem
@@ -157,60 +181,33 @@ def convert_to_pdb(infile: str, find_missing_residues: bool = False) -> None:
 """
 
 def test_chain_id(path: str | Path) -> None:
-    mm = MMCIF2Dict(path)
-    print("_atom_site.auth_asym_id" in mm)   # True/False
-    print("_atom_site.label_asym_id" in mm)  # True/False
+    """Print whether the mmCIF has `_atom_site.auth_asym_id` and `_atom_site.label_asym_id`.
 
-
-def populate_atom_xtra(structure, cif_path: str | Path) -> None:
+    Args:
+        path (str | Path): input .cif or .cif.gz filename.
     """
-    Populate atom.xtra['label_asym_id'] and ['auth_asym_id'] using _atom_site columns.
-    Call this immediately after parsing (before any filtering/copying).
-    """
-    mm = MMCIF2Dict(cif_path)
-
-    label_asym = mm.get("_atom_site.label_asym_id")
-    auth_asym  = mm.get("_atom_site.auth_asym_id")
-    
-    if not (label_asym and auth_asym):
-        raise ValueError("CIF is missing _atom_site.label_asym_id or _atom_site.auth_asym_id.")
-
-    # Optionally attach a few other useful columns if present
-    extra_cols = {
-        "id":               "_atom_site.id",
-        "label_atom_id":    "_atom_site.label_atom_id",
-        "auth_atom_id":     "_atom_site.auth_atom_id",
-        "label_comp_id":    "_atom_site.label_comp_id",
-        "auth_comp_id":     "_atom_site.auth_comp_id",
-        "label_seq_id":     "_atom_site.label_seq_id",
-        "auth_seq_id":      "_atom_site.auth_seq_id",
-        "type_symbol":      "_atom_site.type_symbol",
-    }
-    extra_data = {k: mm[v] for k, v in extra_cols.items() if v in mm}
-
-    # Attach by order
-    n = len(label_asym)
-    i = 0
-    for atom in structure.get_atoms():
-        if i >= n:
-            break
-        atom.xtra["label_asym_id"] = label_asym[i]
-        atom.xtra["auth_asym_id"]  = auth_asym[i]
-        for k, arr in extra_data.items():
-            atom.xtra[k] = arr[i]
-        i += 1
-
-    if i != n:
-        # If counts differ, the atom order was altered (e.g., you removed waters/altlocs before calling this).
-        # In that case, call this function immediately after parsing, or use the robust matching method below.
-        logger.warning(f"attached to {i} atoms, but CIF has {n} _atom_site rows.")
-    
+    block = gemmi.cif.read(str(path))[0]
+    print(len(block.find_values("_atom_site.auth_asym_id")) > 0)   # True/False
+    print(len(block.find_values("_atom_site.label_asym_id")) > 0)  # True/False
 
 
 def get_nonpoly_chains_and_residues(path: str | Path, model_index: int = 0) -> dict:
-    parser = MMCIFParser(QUIET=True)
-    structure = parser.get_structure("struct", path)
-    populate_atom_xtra(structure, path)
+    """Return the non-polymer residues (HETATM records: ligands, ions, waters) per chain.
+
+    Residues are grouped by `_atom_site.label_asym_id` (Gemmi subchain), falling back
+    to the author chain id when it is missing.
+
+    Output Example:
+        {'B': [{'name': 'MG', 'resseq': 181}], 'C': [{'name': 'GTP', 'resseq': 180}], ...}
+
+    Args:
+        path (str | Path): input .cif or .cif.gz filename.
+        model_index (int, optional): index of the model to read. Defaults to 0.
+
+    Returns:
+        dict: {chain id: [{'name': residue name, 'resseq': author residue number}, ...]}
+    """
+    structure = gemmi.read_structure(str(path))
 
     nonpoly_residues = defaultdict(list)
     for mi, model in enumerate(structure):
@@ -218,28 +215,16 @@ def get_nonpoly_chains_and_residues(path: str | Path, model_index: int = 0) -> d
             continue
         for chain in model:
             for residue in chain:
-                hetflag = residue.id[0]
-                # In Biopython:
-                # Protein/nucleic acid residues → residue.id[0] == " " (a blank space)
-                # Hetero residues (HETATM) → residue.id[0] != " " (ex. H_GDP, H_MG)
-                # Examples: ligands, ions, cofactors, modified residues
-                # Water molecules → residue.id[0] == "W"
-                if hetflag.strip():  # HET or water (W)
-                    # pick any atom from the residue
-                    atom = next(residue.get_atoms())
-                    label_asym = atom.xtra.get("label_asym_id", None)
-                    auth_asym = atom.xtra.get("auth_asym_id", None)
-                    # print(f"label= {label_asym} auth={auth_asym} chain={chain.id}")
-                    chainId = label_asym or auth_asym or chain.id
+                # group_PDB HETATM (ligands, ions, modified residues, waters) -> 'H'
+                # group_PDB ATOM -> 'A'
+                if residue.het_flag == 'H':
+                    chainId = residue.subchain or chain.name
                     nonpoly_residues[chainId].append({
-                        "name": residue.get_resname(),    # three-letter code
-                        "resseq": residue.id[1],
-                        # "icode": residue.id[2],
-                        # "hetflag": hetflag
+                        "name": residue.name,    # three-letter code
+                        "resseq": residue.seqid.num,
                     })
 
     return dict(nonpoly_residues)
-
 
 
 def get_residue_poly_sequences(path: str | Path, model_index: int = 0) -> dict:
@@ -249,78 +234,70 @@ def get_residue_poly_sequences(path: str | Path, model_index: int = 0) -> dict:
         {'A': 'MTEYKLVVVGADGVGKSALTIQLIQNHFVDEYDPTIEDSYRKQVVIDGETCLLDILDTASAMRDQYMRTGEGFLCV
         FAINNTKSFEDIHHYREQIKRVKDSEDVPMVLVGNKCDLPSRTVDTKQAQDLARSYGIPFIETSAKTRQGVDDAFYTLVREIRKHKEK'}
 
+    Only ATOM records are used (HETATM records such as waters, ligands and
+    HETATM-modified residues are skipped); unknown residue names become 'X'.
+
+    Args:
+        path (str | Path): input .cif, .cif.gz or .pdb filename.
+        model_index (int, optional): index of the model to read. Defaults to 0.
+
+    Returns:
+        dict: {author chain id: one-letter sequence}
     """
-    parser = MMCIFParser(QUIET=True)
-    structure = parser.get_structure("struct", path)
-    model = list(structure)[model_index]
+    structure = gemmi.read_structure(str(path))
+    model = structure[model_index]
 
-    seqs = {}
+    letters = {}
+    seen_resseq_ins = defaultdict(set)
     for chain in model:
-        # pick any atom from the chain
-        atom = next(chain.get_atoms())
-        auth_asym = atom.xtra.get("auth_asym_id", None)
-        label_asym = atom.xtra.get("label_asym_id", None)
-        chainId = label_asym or auth_asym or chain.id
-
-        letters = []
-        seen_resseq_ins = set()
+        chainId = chain.name  # author chain id (auth_asym_id)
+        seq = letters.setdefault(chainId, [])
         for res in chain:
-            # skip non-standard groups (water, ligands)
-            hetflag = res.id[0]
-            if hetflag != " ":  # " " = standard residue, "W" = water, "H_xxx" = hetero
+            # skip HETATM groups (water, ligands); 'A' = ATOM, 'H' = HETATM
+            if res.het_flag != 'A':
                 continue
-            # use resseq+icode to avoid duplicates from altlocs
-            key = (res.id[1], res.id[2])
-            if key in seen_resseq_ins:
+            # use resseq+icode to avoid duplicates from microheterogeneity
+            key = (res.seqid.num, res.seqid.icode)
+            if key in seen_resseq_ins[chainId]:
                 continue
-            seen_resseq_ins.add(key)
-            resname = res.get_resname()
-            try:
-                letters.append(seq1(resname, custom_map={"SEC":"C","MSE":"M"}))  # extend map as needed
-            except KeyError:
-                letters.append("X")
-        seqs[chainId] = "".join(letters)
+            seen_resseq_ins[chainId].add(key)
+            seq.append(_COORD_3TO1.get(res.name.upper(), "X"))
 
-    return seqs
+    return {k: "".join(v) for k, v in letters.items()}
 
 
+def get_entity_poly_sequences(path: str | Path) -> dict:
+    """Return the full (deposited) polymer sequence of each chain from `_entity_poly_seq`.
 
-def get_entity_poly_sequences(path):
-    three_to_one = {
-        # minimal common mapping; extend as needed
-        "ALA":"A","ARG":"R","ASN":"N","ASP":"D","CYS":"C","GLN":"Q","GLU":"E","GLY":"G",
-        "HIS":"H","ILE":"I","LEU":"L","LYS":"K","MET":"M","PHE":"F","PRO":"P","SER":"S",
-        "THR":"T","TRP":"W","TYR":"Y","VAL":"V","SEC":"U","PYL":"O","MSE":"M"
-    }
+    Entities are expanded to chains with `_entity_poly.pdbx_strand_id`; when that item is
+    missing, the entity id is used as the key. Unknown monomers become 'X'.
 
-    mm = MMCIF2Dict(path)
+    Args:
+        path (str | Path): input .cif or .cif.gz filename.
 
-    # Rows of entity_poly_seq are parallel lists:
-    entity_ids = mm["_entity_poly_seq.entity_id"]
-    mon_ids    = mm["_entity_poly_seq.mon_id"]
-    num_list   = mm["_entity_poly_seq.num"]  # residue index within the polymer
+    Returns:
+        dict: {chain id (or entity id): one-letter sequence}. Empty if the file has no
+            `_entity_poly_seq` category.
+    """
+    block = gemmi.cif.read(str(path))[0]
 
-    # Group by entity_id and order by .num
+    # Group by entity_id and order by .num (residue index within the polymer)
     per_entity = {}
-    for e, mon, num in zip(entity_ids, mon_ids, num_list):
-        per_entity.setdefault(e, []).append((int(num), mon))
+    for row in block.find("_entity_poly_seq.", ["entity_id", "mon_id", "num"]):
+        per_entity.setdefault(row.str(0), []).append((int(row.str(2)), row.str(1)))
 
     for e in per_entity:
         per_entity[e].sort(key=lambda x: x[0])
 
     # Convert to one-letter
-    per_entity_seq = {e: "".join(three_to_one.get(mon, "X") for _, mon in rows)
+    per_entity_seq = {e: "".join(_ENTITY_3TO1.get(mon, "X") for _, mon in rows)
                       for e, rows in per_entity.items()}
 
     # Map entity → chain(s) using _entity_poly.pdbx_strand_id (can be comma-separated)
-    strand_id_key = "_entity_poly.pdbx_strand_id"
-    entity_id_key = "_entity_poly.entity_id"
     chains_by_entity = {}
-    if strand_id_key in mm and entity_id_key in mm:
-        for e, strands in zip(mm[entity_id_key], mm[strand_id_key]):
-            # strands can be like "A,B" or "A"
-            chains = [s.strip() for s in str(strands).split(",")]
-            chains_by_entity[e] = chains
+    for row in block.find("_entity_poly.", ["entity_id", "pdbx_strand_id"]):
+        # strands can be like "A,B" or "A"
+        chains_by_entity[row.str(0)] = [s.strip() for s in row.str(1).split(",")]
 
     # Expand entity sequences to per-chain sequences
     per_chain_seq = {}
@@ -334,7 +311,12 @@ def get_entity_poly_sequences(path):
 
 
 def info(path: str | Path) -> None:
-    print("Biopython version:", Bio.__version__)
+    """Print the polymer sequences and the non-polymer residues of an mmCIF file.
+
+    Args:
+        path (str | Path): input .cif or .cif.gz filename.
+    """
+    print("gemmi version:", gemmi.__version__)
     poly = get_residue_poly_sequences(path)
     non_poly = get_nonpoly_chains_and_residues(path)
     for k, v in poly.items():

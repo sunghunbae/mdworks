@@ -1,7 +1,6 @@
+"""Desmond-like multi-stage equilibration protocol (Schrodinger Desmond default relaxation)."""
+
 __all__ = ['Desmond',]
-
-
-"""Unbiased Classical Molecular Dynamics"""
 
 from pathlib import Path
 from functools import partial
@@ -20,6 +19,10 @@ logger = logging.getLogger(__name__)
 
 
 class Desmond(MultiStage):
+    """6-stage Desmond-like equilibration: minimization, Brownian-like NVT, cold NVT/NPT, NPT heating, free NPT.
+
+    Writes the same files as Equilibrium (`<prefix>_equilibrated.pdb.gz`, `<prefix>_EQUILIBRATED`).
+    """
 
     def __init__(self, 
                  complex: TestSystem | ValidComplex | Path | str,
@@ -28,7 +31,21 @@ class Desmond(MultiStage):
                  devices: str = '0',
                  temperature: float = 300.0,
                  pressure: float = 1.0,
-                 quiet: bool = False):
+                 quiet: bool = False,
+                 time_scale: float = 1.0):
+        """Set up the Desmond-like stages.
+
+        Args:
+            complex (TestSystem | ValidComplex | Path | str): system, or a file whose prefix
+                locates the system saved by `mdworks build`.
+            workdir (Path | str | None, optional): output path. Defaults to None.
+            platform (str, optional): openmm platform. Defaults to 'CUDA'.
+            devices (str, optional): GPU devices. Defaults to '0'.
+            temperature (float, optional): final temperature in K. Defaults to 300.0.
+            pressure (float, optional): pressure in bar. Defaults to 1.0.
+            quiet (bool, optional): log to file only. Defaults to False.
+            time_scale (float, optional): multiply every stage time by this factor. Defaults to 1.0.
+        """
         super().__init__(complex, workdir, platform, devices, quiet)
         
         self.pressure = pressure * unit.bar
@@ -81,6 +98,8 @@ class Desmond(MultiStage):
                 'frequency': 50,
                 'interval': 1000 },
         ]
+        if time_scale != 1.0:
+            self._scale_stage_times(time_scale)
 
         self.stage_partials = [
             partial(self._stage_energy_minimization, stage=0),

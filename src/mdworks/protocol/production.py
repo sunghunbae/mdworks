@@ -1,3 +1,5 @@
+"""Production MD (optionally with HMR) that can be extended/resumed from checkpoints."""
+
 __all__ = ['Production',]
 
 from pathlib import Path
@@ -14,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 
 class Production(MultiStage):
+    """Production MD after Equilibrium; writes .dcd/.ene/.cpt and resumes unfinished runs."""
+
     def __init__(self, 
                  complex: Equilibrium | Path | str,
                  workdir: Path | str | None = None,
@@ -118,6 +122,14 @@ class Production(MultiStage):
 
 
     def _set_hmr(self) -> None:
+        """Recreate the simulation with the HMR system from `<prefix>_system_hmr.xml`.
+
+        Keeps the current positions, minimizes, reassigns velocities, adds the barostat
+        and saves `<prefix>_hmr.cpt`.
+
+        Raises:
+            FileNotFoundError: if the HMR system file is missing.
+        """
         logger.info(f"Switching to HMR system for timestep of 4 fs")
 
         # self.positions has not been updated since __init__()
@@ -171,6 +183,11 @@ class Production(MultiStage):
 
 
     def _is_stable(self) -> bool:
+        """Run 1000 unrestrained steps at the production temperature and timestep.
+
+        Returns:
+            bool: False if the steps raised an error (e.g. NaN), True otherwise.
+        """
         T  = (self.temperature / unit.kelvin)
         dt = (self.timestep / unit.femtosecond)
         self._change_temperature(temperature=T)
@@ -184,6 +201,11 @@ class Production(MultiStage):
 
 
     def _continue_pre_production(self, steps: int = 1000) -> None:
+        """Run extra unrestrained equilibration with a 1 fs timestep.
+
+        Args:
+            steps (int, optional): number of steps. Defaults to 1000.
+        """
         logger.info(f"cont. pre-produciton equilibration {steps} steps")
         T = (self.temperature / unit.kelvin)
         self._change_temperature(temperature=T)
@@ -193,6 +215,17 @@ class Production(MultiStage):
 
 
     def _resume_prod_simulation(self, tag: str) -> bool:
+        """Resume production from `<prefix>_<tag>.cpt` and re-attach the reporters.
+
+        Args:
+            tag (str): production file tag.
+
+        Raises:
+            FileNotFoundError: if the simulation environment cannot be set up.
+
+        Returns:
+            bool: False if the checkpoint file does not exist.
+        """
         # similar to load_checkpoint()
         filename = self.workdir / f'{self.prefix}_{tag}.cpt'
         if not filename.exists():

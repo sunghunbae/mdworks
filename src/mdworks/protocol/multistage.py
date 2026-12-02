@@ -1,6 +1,6 @@
-__all__ = ['MultiStage',]
+"""Multi-stage Molecular Dynamics: base class shared by the Relax/Equilibrium/Desmond/Production protocols."""
 
-"""Multi-stage Molecular Dynamics"""
+__all__ = ['MultiStage',]
 
 from pathlib import Path
 from importlib.metadata import version
@@ -37,7 +37,7 @@ from ..utils import setup_logger
 
 
 def is_cuda_available() -> bool:
-    # Checks if the CUDA platform is available
+    """Return True if the OpenMM CUDA platform is available."""
     for i in range(Platform.getNumPlatforms()):
         if Platform.getPlatform(i).getName() == 'CUDA':
             return True
@@ -45,7 +45,7 @@ def is_cuda_available() -> bool:
 
 
 def is_opencl_available() -> bool:
-    # Checks if the OpenCL platform is available
+    """Return True if the OpenMM OpenCL platform is available."""
     for i in range(Platform.getNumPlatforms()):
         if Platform.getPlatform(i).getName() == 'OpenCL':
             return True
@@ -53,6 +53,16 @@ def is_opencl_available() -> bool:
 
 
 def getpar(kwargs: dict , key: str, default: float | tuple | None = None) -> float | tuple:
+    """Read a stage parameter from `kwargs`.
+
+    Args:
+        kwargs (dict): stage keyword arguments.
+        key (str): parameter name, e.g. 'T', 'k' or 't'.
+        default (float | tuple | None, optional): value used when `key` is missing or None.
+
+    Returns:
+        float | tuple: a number, or a tuple for list/tuple values (e.g. ramps (start, end, step)).
+    """
     value = kwargs.get(key)
     if value is None:
         return default
@@ -90,7 +100,18 @@ def apply_hmr(system, topology, h_mass_factor: float = 3.0) -> None:
 
 
 class CustomMinimizationReporter(MinimizationReporter):
+    """Write the potential energy during energy minimization to a CSV-like file.
+
+    Columns: sequential step, L-BFGS restart count, native iteration, potential energy (kJ/mol).
+    """
+
     def __init__(self, file: str | Path, reportInterval: int):
+        """Open `file` and write the header.
+
+        Args:
+            file (str | Path): output file.
+            reportInterval (int): write every `reportInterval`-th call.
+        """
         super().__init__()
         self._out = open(file, 'w')
         self._reportInterval = reportInterval
@@ -100,6 +121,7 @@ class CustomMinimizationReporter(MinimizationReporter):
         self._out.write("Step, LBFGS_Restart, Native_Iteration, Potential Energy (kJ/mol)\n")
 
     def report(self, iteration, x, grad, args):
+        """Called by OpenMM after each minimizer iteration; returns False to continue."""
         # Detect an internal L-BFGS restart: native iteration went backwards
         if iteration < self._last_native_iter:
             self._restart_count += 1
@@ -116,6 +138,7 @@ class CustomMinimizationReporter(MinimizationReporter):
         return False
 
     def close(self):
+        """Close the output file."""
         if not self._out.closed:
             self._out.close()
 
@@ -148,6 +171,14 @@ class CustomMinimizationReporter(MinimizationReporter):
 
 
 class MultiStage(SimFileIO):
+    """Base class for multi-stage OpenMM simulations with positional restraints.
+
+    Builds the simulation from a ValidComplex, from files saved by `mdworks build`
+    (`<prefix>_system.xml[.gz]` and the complex structure), or from an openmmtools
+    TestSystem. Subclasses define `self.stages` and run them with the `_stage_*` methods;
+    each stage saves a checkpoint so that a rerun skips completed stages.
+    """
+
     def __init__(self, 
                  complex: TestSystem | ValidComplex | Path | str,
                  workdir: Path | str | None = None,
@@ -155,7 +186,20 @@ class MultiStage(SimFileIO):
                  devices: str = '0',
                  quiet:  bool = False,
                  ) -> None:
-        
+        """Set up workdir, prefix, platform and the simulation.
+
+        Args:
+            complex (TestSystem | ValidComplex | Path | str): built ValidComplex, a file whose
+                name gives the prefix of saved system files, or an openmmtools TestSystem.
+            workdir (Path | str | None, optional): output directory. Defaults to the
+                complex workdir, the file's directory, or '.'.
+            platform (str, optional): 'CUDA', 'OpenCL', 'CPU' or 'Reference'. Defaults to 'CUDA'.
+            devices (str, optional): GPU device indices, e.g. '0' or '0,1'. Defaults to '0'.
+            quiet (bool, optional): log to file only. Defaults to False.
+
+        Raises:
+            FileNotFoundError: if a file is given but the saved system or complex is missing.
+        """
         self.platform = None
         self.properties = {}
         
@@ -246,6 +290,12 @@ class MultiStage(SimFileIO):
 
 
     def _add_posres(self, k: float = 1000.0) -> None:
+        """Add periodic harmonic positional restraints on non-solvent, non-ion heavy atoms.
+
+        Args:
+            k (float, optional): force constant (global parameter 'k') in kJ/mol/nm^2.
+                Defaults to 1000.0.
+        """
         # create a positional restraint force
         force = CustomExternalForce("k*periodicdistance(x, y, z, x0, y0, z0)^2")
         force.addGlobalParameter("k", k * unit.kilojoules_per_mole / unit.nanometer**2)
@@ -274,7 +324,15 @@ class MultiStage(SimFileIO):
 
 
     def _set_platform(self, platform: str, devices: str) -> None:
-        # platforms: OpenCL, CUDA, CPU, or Reference
+        """Select the OpenMM platform and its properties.
+
+        CUDA/OpenCL use mixed precision and deterministic forces; an unavailable GPU platform
+        falls back to CPU, and Reference is used only if CPU is unavailable or requested.
+
+        Args:
+            platform (str): 'CUDA', 'OpenCL', 'CPU' or 'Reference'.
+            devices (str): GPU device indices for CUDA/OpenCL.
+        """
         if platform == 'CUDA' and is_cuda_available():
             self.platform = Platform.getPlatform('CUDA') 
             self.properties = {
@@ -289,12 +347,23 @@ class MultiStage(SimFileIO):
                 "Precision" : "mixed", # single, mixed, double
                 "DeterministicForces" : "true",
                 }
+        elif platform != 'Reference' and any(
+                Platform.getPlatform(i).getName() == 'CPU' for i in range(Platform.getNumPlatforms())):
+            # CPU is much faster than Reference; also used when the requested GPU platform is missing
+            self.platform = Platform.getPlatformByName('CPU')
+            self.properties = {}
         else:
-            self.platform = Platform.getPlatform('Reference')
+            self.platform = Platform.getPlatformByName('Reference')
+            self.properties = {}
         logger.info(f"OpenMM {version('openmm')} platform= {self.platform.getName()} devices= {devices}")
 
 
     def load_sim_env(self) -> bool:
+        """Load the saved complex, system and integrator and create the simulation.
+
+        Returns:
+            bool: False if any of the files is missing.
+        """
         if not self.load_complex():
             return False
         if not self.load_system():
@@ -306,6 +375,7 @@ class MultiStage(SimFileIO):
 
 
     def save_checkpoint(self, stage: int) -> None:
+        """Save a binary checkpoint `<prefix>_<tag>.cpt` of stage `stage`."""
         tag = self.stages[stage]['tag']
         # Save an immediate binary checkpoint
         filename = (self.workdir / f'{self.prefix}_{tag}.cpt').as_posix()
@@ -313,6 +383,14 @@ class MultiStage(SimFileIO):
 
 
     def load_checkpoint(self, stage: int) -> bool:
+        """Load the checkpoint of stage `stage` if it exists (positional restraints are not restored).
+
+        Raises:
+            FileNotFoundError: if the simulation cannot be set up to load it.
+
+        Returns:
+            bool: True if the checkpoint was loaded, i.e. the stage is already done.
+        """
         tag = self.stages[stage]['tag']
         filename = self.workdir / f'{self.prefix}_{tag}.cpt'
         if not filename.exists():
@@ -388,6 +466,7 @@ class MultiStage(SimFileIO):
 
 
     def _is_posres_found(self) -> bool:
+        """Return True if the system has the mdworks positional restraint force."""
         for force in self.system.getForces():
             if isinstance(force, CustomExternalForce) and \
                 "k*periodicdistance" in force.getEnergyFunction():
@@ -396,6 +475,7 @@ class MultiStage(SimFileIO):
 
 
     def list_forces(self) -> None:
+        """Log the forces of the system (with the posres force constant)."""
         for i, force in enumerate(self.system.getForces()):
             if isinstance(force, CustomExternalForce) and \
                 "k*periodicdistance" in force.getEnergyFunction():
@@ -412,7 +492,25 @@ class MultiStage(SimFileIO):
                 logger.info(f"Force {i}: {force.__class__.__name__}")
 
 
+    def _scale_stage_times(self, time_scale: float) -> None:
+        """Multiply the simulation time of every stage by `time_scale` (timesteps are kept).
+
+        Args:
+            time_scale (float): factor > 0, e.g. 0.001 for a quick smoke test.
+
+        Raises:
+            ValueError: if `time_scale` is not positive.
+        """
+        if time_scale <= 0:
+            raise ValueError(f"time_scale must be > 0, got {time_scale}")
+        for stage in self.stages:
+            if 't' in stage:
+                ps, dt = stage['t']
+                stage['t'] = (ps * time_scale, dt)
+
+
     def _change_posres(self, k: float) -> None:
+        """Set the positional restraint force constant `k` (kJ/mol/nm^2) in the context."""
         self.simulation.context.setParameter("k", k * unit.kilojoules_per_mole / unit.nanometer**2)
         # This directly updates the parameter value in the Context, 
         # which is where the simulation state is held. 
@@ -421,10 +519,17 @@ class MultiStage(SimFileIO):
         
 
     def _get_posres_k(self) -> float:
+        """Return the current positional restraint force constant (kJ/mol/nm^2)."""
         return self.simulation.context.getParameter("k")
     
 
     def _change_temperature(self, temperature: float, reset: bool = False) -> None:
+        """Change the thermostat (and barostat) target temperature.
+
+        Args:
+            temperature (float): new temperature in K.
+            reset (bool, optional): also reassign velocities at this temperature. Defaults to False.
+        """
         self.temperature = temperature * unit.kelvin
         self.integrator.setTemperature(self.temperature)
         self._sync_barostat_temperature()
@@ -457,6 +562,7 @@ class MultiStage(SimFileIO):
 
 
     def _change_integrator(self, temperature: float, friction: float, timestep: float) -> None:
+        """Change integrator temperature (K), friction (1/ps) and timestep (fs)."""
         self.temperature = temperature * unit.kelvin
         self.friction = friction / unit.picosecond
         self.timestep = timestep * unit.femtosecond
@@ -467,6 +573,7 @@ class MultiStage(SimFileIO):
 
 
     def _get_integrator_steps(self, ps: float) -> int:
+        """Return the number of integrator steps for `ps` picoseconds at the current timestep."""
         dt = self.integrator.getStepSize() # Quantity with units
         return int(ps * unit.picoseconds / dt + 0.5)
     
@@ -510,6 +617,7 @@ class MultiStage(SimFileIO):
 
 
     def _ramp_temperature(self, steps: int, start: float, end: float, dT: float = 10.0):
+        """Run `steps` steps while raising the temperature from `start` to `end` K in `dT` increments."""
         num_ramps = max(1, int((end - start)/dT + 0.5))
         steps_ramp = steps // num_ramps
         for i in range(num_ramps): # 0..59
@@ -520,6 +628,7 @@ class MultiStage(SimFileIO):
 
     
     def _ramp_posres(self, steps: int, start: float, end: float, dk: float = -1.0):
+        """Run `steps` steps while changing posres k from `start` to `end` in `dk` increments."""
         num_ramps = max(1, int((end - start)/dk + 0.5))
         steps_ramp = steps // num_ramps
         for i in range(num_ramps): # 0..19
@@ -568,10 +677,20 @@ class MultiStage(SimFileIO):
         
 
     def _del_reporter(self) -> None:
+        """Remove the last reporter added to the simulation."""
         self.simulation.reporters.pop()
 
 
     def _stage_energy_minimization(self, stage: int, **kwargs) -> None:
+        """Energy minimization stage (skipped if its checkpoint exists, unless relax).
+
+        Keyword Args:
+            relax (bool): minimize with the current posres and then without restraints;
+                no checkpoint is read or written. Defaults to False.
+            maxiter (int): maximum iterations. Defaults to 5000.
+            tolerance (float): tolerance in kJ/mol/nm. Defaults to 0.1.
+            interval (int): energy report interval. Defaults to 10.
+        """
         relax = kwargs.get('relax', False) # positional restraints
         # If `relax` is True, 
         #   - ignore loading and saving checkpoint.
@@ -619,6 +738,15 @@ class MultiStage(SimFileIO):
 
 
     def _stage_NVT_cold(self, stage: int, **kwargs) -> None:
+        """Low-temperature restrained NVT stage.
+
+        Keyword Args:
+            T (float): temperature in K. Defaults to 10.
+            k (float): posres k in kJ/mol/nm^2. Defaults to 1000.
+            t (tuple): (time in ps, timestep in fs). Required.
+            friction (float): 1/ps. Defaults to 5 (use 50 for Brownian-like dynamics).
+            interval (int): report interval in steps. Defaults to 1000.
+        """
         if self.load_checkpoint(stage):
             return
         T = getpar(kwargs, 'T', 10.0)
@@ -640,6 +768,14 @@ class MultiStage(SimFileIO):
 
 
     def _stage_NPT_cold(self, stage: int, **kwargs) -> None:
+        """Low-temperature restrained NPT stage (adds a barostat).
+
+        Keyword Args:
+            T (float): K. Defaults to 10. k (float): kJ/mol/nm^2. Defaults to 40.
+            t (tuple): (ps, fs). Required. friction (float): 1/ps. Defaults to 1.
+            interval (int): report interval. Defaults to 1000.
+            frequency (int): barostat frequency. Defaults to 50.
+        """
         if self.load_checkpoint(stage):
             return
         T = getpar(kwargs, 'T', 10.0)
@@ -666,6 +802,13 @@ class MultiStage(SimFileIO):
 
 
     def _stage_NVT_warm(self, stage: int, **kwargs) -> None:
+        """Restrained NVT heating stage.
+
+        Keyword Args:
+            T (tuple): (start K, end K, step K). Defaults to (10, 300, 10).
+            t (tuple): (ps, fs). Required. k (float): kJ/mol/nm^2. Defaults to 1000.
+            friction (float): 1/ps. Defaults to 1. interval (int): defaults to 1000.
+        """
         if self.load_checkpoint(stage):
             return
         (T0, T1, dT) = getpar(kwargs, 'T', (10., 300., 10))
@@ -687,6 +830,14 @@ class MultiStage(SimFileIO):
 
 
     def _stage_NPT_warm(self, stage: int, **kwargs) -> None:
+        """Restrained NPT heating stage (adds a barostat).
+
+        Keyword Args:
+            T (tuple): (start K, end K, step K). Defaults to (10, 300, 10).
+            t (tuple): (ps, fs). Required. k (float): kJ/mol/nm^2. Defaults to 40.
+            friction (float): 1/ps. Defaults to 1. interval (int): defaults to 1000.
+            frequency (int): barostat frequency. Defaults to 50.
+        """
         if self.load_checkpoint(stage):
             return
         (T0, T1, dT) = getpar(kwargs, 'T', (10., 300., 10))
@@ -713,6 +864,15 @@ class MultiStage(SimFileIO):
 
 
     def _stage_NPT_posres(self, stage: int, **kwargs) -> None:
+        """NPT stage that gradually releases the positional restraints.
+
+        Keyword Args:
+            T (float): K. Defaults to 300.
+            t (tuple): (ps, fs). Required.
+            k (tuple): (start, end, step) in kJ/mol/nm^2. Defaults to (1000, 0, -20).
+            friction (float): 1/ps. Defaults to 1. frequency (int): defaults to 50.
+            interval (int): defaults to 1000.
+        """
         if self.load_checkpoint(stage):
             return
         T = getpar(kwargs, 'T', 300)
@@ -738,6 +898,14 @@ class MultiStage(SimFileIO):
 
 
     def _stage_NPT_free(self, stage: int, **kwargs)-> None:
+        """Unrestrained NPT stage (final equilibration).
+
+        Keyword Args:
+            T (float): K. Defaults to 300.
+            t (tuple): (ps, fs). Required.
+            friction (float): 1/ps. Defaults to 1. frequency (int): defaults to 50.
+            interval (int): defaults to 1000.
+        """
         if self.load_checkpoint(stage):
             return
         T = getpar(kwargs, 'T', 300.0)
@@ -758,5 +926,4 @@ class MultiStage(SimFileIO):
         self.simulation.step(steps)
         self._del_reporter()
         # Production (from file) resumes from the latest stage checkpoint
-        self.save_checkpoint(stage)
         self.save_checkpoint(stage)

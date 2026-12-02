@@ -1,3 +1,5 @@
+"""Shared utilities (logging setup)."""
+
 import sys
 import logging
 from pathlib import Path
@@ -7,7 +9,17 @@ def setup_logger(logger: logging.Logger,
                  workdir: Path, 
                  prefix: str,
                  quiet: bool = False) -> None:
-    
+    """Attach a log file handler and, unless quiet, a stdout handler to `logger`.
+
+    The log file is `<workdir>/<prefix>.log` (workdir is created if needed). Handlers are
+    only added once, so calling this repeatedly does not duplicate log lines.
+
+    Args:
+        logger (logging.Logger): logger to configure (level is set to DEBUG).
+        workdir (Path): directory of the log file.
+        prefix (str): log file name without the .log extension.
+        quiet (bool, optional): log to the file only (remove stdout handlers). Defaults to False.
+    """
     logger.setLevel(logging.DEBUG) # first filter
 
     logger_format = logging.Formatter(

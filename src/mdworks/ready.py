@@ -1,3 +1,5 @@
+"""ReadyPipeline: prepare a receptor (and ligand) for relax with Gemmi, PDBFixer and PDB2PQR."""
+
 from pathlib import Path
 from io import StringIO
 from importlib.metadata import version
@@ -19,6 +21,13 @@ logger = logging.getLogger(__name__)
 
        
 class ReadyPipeline:
+    """Clean, fix and protonate an input structure, optionally with a ligand.
+
+    Steps of run(): standardize chain ids, remove altlocs/waters, (1) extract and fix the
+    ligand, (2) fix the receptor with PDBFixer (`<prefix>_X.pdb`), (3) protonate it with
+    PDB2PQR (`<prefix>_H.pdb`), and (4) merge receptor and ligand (`<prefix>_complex.cif`).
+    """
+
     def __init__(self, 
                  in_file: str | Path,
                  ligand_resname: str | None = None,
@@ -33,6 +42,25 @@ class ReadyPipeline:
                  target_ph: float = 7.4,         
                  workdir: Path | str | None = None, 
                  quiet: bool = False):
+        """Load the input structure and store the pipeline options.
+
+        Args:
+            in_file (str | Path): input .pdb or .cif(.gz) file (must exist).
+            ligand_resname (str | None, optional): ligand residue name. Defaults to None (no ligand).
+            ligand_smiles (str | None, optional): ligand SMILES used as bond-order template.
+                Defaults to None (perceived with obabel).
+            ligand_max_displacement (float | None, optional): free displacement (A) of ligand
+                heavy atoms in the restrained MMFF optimization. Defaults to None (Editor default).
+            remove_altloc (bool, optional): remove alternative conformations. Defaults to True.
+            keep_waters (bool, optional): keep waters. Defaults to False.
+            separate_hetgens (bool, optional): new chains for hetero groups. Defaults to False.
+            zinc (bool, optional): handle zinc-coordinating cysteines. Defaults to True.
+            keep_terminals (bool, optional): do not add missing N/C-terminal residues. Defaults to True.
+            obabel (str | None, optional): path to the obabel executable. Defaults to the one in PATH.
+            target_ph (float, optional): protonation pH for PDB2PQR. Defaults to 7.4.
+            workdir (Path | str | None, optional): log directory. Defaults to the input file directory.
+            quiet (bool, optional): log to file only. Defaults to False.
+        """
         assert isinstance(in_file, str) or isinstance(in_file, Path)
         in_path = Path(in_file)
         assert in_path.exists()
@@ -75,6 +103,11 @@ class ReadyPipeline:
 
     
     def run(self):
+        """Run the whole pipeline and write the output files (see the class docstring).
+
+        Raises:
+            ValueError: if a ligand name is given without SMILES and obabel is not available.
+        """
         self.editor = self.editor.standardize_chain_id()
         # _atom_site.auth_asym_id is changed to standard chain id,
         # but _atom_site.label_asym_id is not changed, so we need to update it to match the new chain id.
@@ -123,6 +156,12 @@ class ReadyPipeline:
 
 
     def _pdbfixer(self) -> None:
+        """Fix the receptor with PDBFixer and write heavy atoms to `<prefix>_X.pdb`.
+
+        Finds missing residues/atoms and replaces nonstandard residues; terminal missing
+        residues are skipped when keep_terminals is set, and Zn/spurious S-S bonds are
+        removed when zinc-coordinating cysteines were found. Hydrogens are not added.
+        """
         logger.info(f"Step 2 - PDBFixer fixing receptor ...")
         # OpenMM/PDBFixer reads chain ids from _atom_site.label_asym_id. For PDB input
         # Gemmi names polymer subchains like 'Axp', so PDBFixer chain ids would not match
@@ -177,6 +216,11 @@ class ReadyPipeline:
 
         
     def _pdb2pqr(self) -> None:
+        """Protonate `<prefix>_X.pdb` with PDB2PQR (AMBER, target pH) to `<prefix>_H.pdb/.pqr`.
+
+        Root logger handlers added by PDB2PQR are removed afterwards to avoid
+        duplicated log lines.
+        """
         logger.info(f"Step 3 - PDB2PQR protonating with target pH {self.target_ph} ...")
         # PDB2PQR automatically removes ligand if it is present in the input PDB file.
         fixed_receptor_pdb      = f"{self.prefix}_X.pdb"
@@ -208,6 +252,10 @@ class ReadyPipeline:
 
         
     def _do_not_add_missing_atoms_at_terminals(self) -> None:
+        """Drop N-/C-terminal entries from `fixer.missingResidues` and log all missing residues.
+
+        Internal gaps are kept, so PDBFixer still builds them.
+        """
         chains = list(self.fixer.topology.chains())
         skipped_missing_residues = {}
 
@@ -235,6 +283,7 @@ class ReadyPipeline:
 
 
     def _remove_Zn_bonds(self) -> None:
+        """Remove every bond involving a zinc atom (atom name containing 'ZN') from the fixer topology."""
         # # Track down the Zinc atom index
         zinc_atom_indices = [atom.index for atom in self.fixer.topology.atoms() if "ZN" in atom.name.upper()]
         # Rebuild the bond network, explicitly excluding any bonds involving the Zinc atom

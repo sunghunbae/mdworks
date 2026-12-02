@@ -1,7 +1,6 @@
-__all__ = ['Equilibrium',]
-
-
 """Multistage Equilibrium Molecular Dynamics"""
+
+__all__ = ['Equilibrium',]
 
 from pathlib import Path
 from functools import partial
@@ -21,24 +20,34 @@ logger = logging.getLogger(__name__)
 
 
 class Equilibrium(MultiStage):
+    """Default 5-stage equilibration: minimization, cold NVT, NVT heating, NPT posres release, free NPT.
+
+    Writes `<prefix>_<n>_<stage>.ene/.cpt`, `<prefix>_equilibrated.pdb.gz` and the
+    `<prefix>_EQUILIBRATED` marker; completed stages are skipped on rerun.
+    """
+
     def __init__(self, 
-                 complex: TestSystem | ValidComplex, 
+                 complex: TestSystem | ValidComplex | Path | str, 
                  workdir: Path | str | None = None,
                  platform: str = 'CUDA', 
                  devices: str = '0',
                  temperature: float = 300.0,
                  pressure: float = 1.0,
-                 quiet: bool = False) -> None:
-        """_summary_
+                 quiet: bool = False,
+                 time_scale: float = 1.0) -> None:
+        """Set up the equilibration stages.
 
         Args:
-            complex (TestSystem | ValidComplex): molecular system to run equilibrium MD.
+            complex (TestSystem | ValidComplex | Path | str): molecular system to run equilibrium MD,
+                or a file whose prefix locates the system saved by `mdworks build`.
             workdir (Path | str | None, optional): output path. Defaults to None.
             platform (str, optional): openmm platform. Defaults to 'CUDA'.
             devices (str, optional): CUDA devices. Defaults to '0'.
             temperature (float, optional): temperate in kelvin. Defaults to 300.0.
             pressure (float, optional): pressure in bar. Defaults to 1.0.
             quiet (bool, optional): whether to show logging info. Defaults to False.
+            time_scale (float, optional): multiply every stage time by this factor
+                (e.g. 0.001 for a quick test). Defaults to 1.0.
         """
         super().__init__(complex, workdir, platform, devices, quiet)
 
@@ -85,6 +94,8 @@ class Equilibrium(MultiStage):
                 'frequency': 50,
                 'interval': 1000 },
         ]
+        if time_scale != 1.0:
+            self._scale_stage_times(time_scale)
         
         self.stage_partials = [
             partial(self._stage_energy_minimization, stage=0),

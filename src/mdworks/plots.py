@@ -1,3 +1,5 @@
+"""Trajectory analysis and plots (RMSD, RMSF, Rg, protein-ligand distance, FEL) with MDAnalysis."""
+
 import MDAnalysis as mda
 from MDAnalysis.analysis import rms, align
 from MDAnalysis.analysis.rms import RMSF
@@ -24,12 +26,17 @@ plt.rcParams['font.size'] = 10
 
 
 class CpptrajWrapper:
-    def __init__(self):
+    """Placeholder for a future cpptraj (AmberTools) wrapper; not implemented."""
 
+    def __init__(self):
+        """Do nothing (placeholder)."""
         pass
 
 class MDAnalyzer:
-    # https://github.com/OmarArias-Gaguancela/MD_quick_plot/blob/main/md_quick_plot.py
+    """Load a trajectory with MDAnalysis and compute/plot common MD analyses.
+
+    Adapted from https://github.com/OmarArias-Gaguancela/MD_quick_plot/blob/main/md_quick_plot.py
+    """
     def __init__(self, 
                  topology : str | Path, 
                  trajectory : str | Path, 
@@ -122,6 +129,7 @@ class MDAnalyzer:
             
         
     def set_receptors(self, receptors: dict | None) -> None:
+        """Store receptor selections {label: MDAnalysis selection} (ignored if not a dict)."""
         if isinstance(receptors, dict):
             self.receptors = receptors
             self.labels += list(receptors.keys())
@@ -132,6 +140,7 @@ class MDAnalyzer:
 
     
     def set_ligands(self, ligands: dict | None) -> None:
+        """Store ligand selections {label: MDAnalysis selection} (ignored if not a dict)."""
         if isinstance(ligands, dict):
             self.ligands = ligands
             self.labels += list(ligands.keys())
@@ -149,6 +158,11 @@ class MDAnalyzer:
 
 
     def set_complex(self) -> None:
+        """Build the complex, protein and ligand AtomGroups from the stored selections.
+
+        protein is the union of receptor selections (MDAnalysis 'protein' if none);
+        ligand is the union of ligand selections (empty if none).
+        """
         if self.groupselections:
             complex_expr = ' or '.join(f'({e})' for e in self.groupselections)
             self.complex = self.u.select_atoms(complex_expr)
@@ -166,6 +180,7 @@ class MDAnalyzer:
                    axis_label_fontsize: int = 12,
                    title_fontsize: int = 14,
                    ) -> None:
+        """Set the figure size (inches) and font sizes used by the plot methods."""
         self.figsize = figsize
         self.axis_label_fontsize = axis_label_fontsize
         self.title_fontsize = title_fontsize

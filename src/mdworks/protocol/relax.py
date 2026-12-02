@@ -1,7 +1,6 @@
-__all__ = ['Relax',]
-
-
 """Restrained Energy Minimization"""
+
+__all__ = ['Relax',]
 
 from pathlib import Path
 from functools import partial
@@ -19,6 +18,11 @@ logger = logging.getLogger(__name__)
 
 
 class Relax(MultiStage, ValidComplex):
+    """Restrained, then unrestrained, energy minimization (usually in implicit solvent).
+
+    Writes `<prefix>_relaxed.cif.gz`, `<prefix>_relaxed.pdb.gz` and the `<prefix>_RELAXED` marker.
+    """
+
     def __init__(self, 
                  complex: TestSystem | ValidComplex, 
                  workdir: Path | str | None = None,
@@ -35,8 +39,9 @@ class Relax(MultiStage, ValidComplex):
             workdir (Path | str | None, optional): output path. Defaults to None.
             platform (str, optional): openmm platform. Defaults to 'CUDA'.
             devices (str, optional): CUDA devices. Defaults to '0'.
-            temperature (float, optional): temperate in kelvin. Defaults to 300.0.
-            pressure (float, optional): pressure in bar. Defaults to 1.0.
+            maxiter (int, optional): maximum minimizer iterations. Defaults to 5000.
+            tolerance (float, optional): minimizer tolerance in kJ/mol/nm. Defaults to 0.1.
+            interval (int, optional): energy report interval. Defaults to 10.
             quiet (bool, optional): whether to show logging info. Defaults to False.
         """
         super().__init__(complex, workdir, platform, devices, quiet)
