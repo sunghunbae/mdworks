@@ -133,7 +133,10 @@ class ValidComplex(SimFileIO):
         
         # self._sort_protein_and_ligand_residues()
 
-        upstream_prefix = self.prefix.replace('_complex', '')
+        # prefix of the `mdworks ready` outputs: x_complex -> x, x_complex_relaxed -> x
+        # (replace('_complex', '') gave x_relaxed, so the ligand SDF x_<resname>.sdf was
+        # not found when building from the relaxed structure)
+        upstream_prefix = self.prefix.split('_complex')[0]
 
         # looking for ligand SDF
         ligand_sdf_files = list(self.workdir.glob(f'{upstream_prefix}_*.sdf'))

@@ -149,3 +149,16 @@ Brownian dynamics corresponds to:
 ## `Production` (Production MD)
 
 HMR (hydrogen mass repartitioning) is used by default to enable 4 femtosecond timestep.
+
+# Tests
+
+`test/test_cli.py` runs every command-line workflow on a tiny toy system, `test/toy.pdb`
+(the 2RAP P-loop, chain A residues 10-18, with its GTP ligand; 81 heavy atoms).
+The MD commands (`relax`, `build`, `equi`, `prod`) run on the CPU platform with very short
+simulations (`mdworks equi --time-scale 0.001`) and are skipped when OpenMM, openff-toolkit,
+openmmforcefields or openmmtools are not installed.
+
+```sh
+# requires pytest (not a pixi dependency yet), e.g. `pixi add pytest`
+$ pytest test -v
+```

@@ -413,12 +413,27 @@ class Editor(LigandFixer):
               tag: str = '', 
               split: bool = False,
               compress: bool = True) -> "Editor":
-        """Write structure to a file"""
+        """Write the structure (or each model separately) to a file.
+
+        Args:
+            path (str | Path | None, optional): output file; format and compression are taken
+                from its name. Defaults to `<prefix>[_<tag>].<format>[.gz]` in CWD.
+            minimal (bool, optional): mmCIF with headers/coordinates only. Defaults to False.
+            format (str, optional): 'cif' or 'pdb' when path is not given. Defaults to 'cif'.
+            tag (str, optional): file name tag when path is not given. Defaults to ''.
+            split (bool, optional): write each model to `<prefix>_<n>.<format>[.gz]`
+                (path and tag are ignored). Defaults to False.
+            compress (bool, optional): gzip when path is not given. Defaults to True.
+
+        Returns:
+            Editor: self.
+        """
+        stem = f'{self.prefix}_{tag}' if tag else self.prefix
         if path is None:
             if compress:
-                outfile_path = Path(f'{self.prefix}_{tag}.{format}.gz')
+                outfile_path = Path(f'{stem}.{format}.gz')
             else:
-                outfile_path = Path(f'{self.prefix}_{tag}.{format}')
+                outfile_path = Path(f'{stem}.{format}')
 
         else:
             outfile_path = Path(path)
@@ -446,28 +461,20 @@ class Editor(LigandFixer):
         else:
             # Note: tag is ignored
             for model_idx, model in enumerate(self.structure, start=1):
-                outfile_path = Path(f"{self.prefix}_{model_idx}.{format}")
+                outfile_path = Path(f"{self.prefix}_{model_idx}.{format}" + (".gz" if compress else ""))
                 outfile = str(outfile_path)
 
-                single_model_st = gemmi.Structure()   
-
-                # Preserve original metadata if desired (e.g., cell, spacegroup)
-                try:
-                    single_model_st.cell = self.cell
-                except:
-                    pass
-                try:
-                    single_model_st.spacegroup_name = self.spacegroup_name
-                except:
-                    pass
-                
+                # a copy of the structure (cell, spacegroup, entities) with only this model
+                single_model_st = self.structure.clone()
+                while len(single_model_st) > 0:
+                    del single_model_st[0]
                 # Add a copy of the current model to the new structure
                 # (Using .clone() prevents altering or corrupting the source object)
                 single_model_st.add_model(model.clone())
 
                 if format in  ("cif", "mmcif"):
-                    doc = single_model_st.structure.make_mmcif_document() if not minimal \
-                        else single_model_st.structure.make_mmcif_headers()
+                    doc = single_model_st.make_mmcif_document() if not minimal \
+                        else single_model_st.make_mmcif_headers()
                     if compress:
                         with gzip.open(outfile, "wt", encoding="utf-8") as f:
                             f.write(doc.as_string())
@@ -476,9 +483,9 @@ class Editor(LigandFixer):
                 elif format == 'pdb':
                     if compress:
                         with gzip.open(outfile, "wt", encoding="utf-8") as f:
-                            f.write(doc.as_string())
+                            f.write(single_model_st.make_pdb_string())
                     else:
-                        single_model_st.structure.write_pdb(outfile)
+                        single_model_st.write_pdb(outfile)
 
                 logger.info(f"write to {outfile}")
 
