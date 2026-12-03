@@ -1,3 +1,12 @@
+## 0.30.1
+* Open Babel (`openbabel`, conda-forge) is now a pixi dependency. `guess-smiles` uses
+  its Python bindings in the mdworks environment instead of an `obabel` executable in PATH.
+* **Breaking** removed the `--obabel` option from `ready` and `guess-smiles`, and the
+  `obabel` argument from `ReadyPipeline`, `Editor.set_as_ligand`,
+  `editor.guess_smiles_from_pdb_block` and `LigandFixer._ligand_convert_pdb_to_smiles`.
+* Removed the commented-out legacy obabel conversion code from `editor.py`.
+* README: Open Babel install notes.
+
 ## 0.30.0
 * **Breaking** [`ready`] ligand preparation now requires a correct user-supplied SMILES
   (`--ligand-smiles`); missing or blank SMILES fails even when Open Babel is available,

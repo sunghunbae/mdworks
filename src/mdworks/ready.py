@@ -8,7 +8,6 @@ from pdbfixer import PDBFixer
 from openmm import app
 from pdb2pqr.main import main_driver, build_main_parser
 
-import shutil
 import logging
 import gemmi
 
@@ -38,7 +37,6 @@ class ReadyPipeline:
                  separate_hetgens: bool = False,
                  zinc: bool = True,
                  keep_terminals: bool = True,
-                 obabel: str | None = shutil.which("obabel"),
                  target_ph: float = 7.4,         
                  workdir: Path | str | None = None, 
                  quiet: bool = False):
@@ -56,7 +54,6 @@ class ReadyPipeline:
             separate_hetgens (bool, optional): new chains for hetero groups. Defaults to False.
             zinc (bool, optional): handle zinc-coordinating cysteines. Defaults to True.
             keep_terminals (bool, optional): do not add missing N/C-terminal residues. Defaults to True.
-            obabel (str | None, optional): ignored compatibility argument; automatic inference is disabled.
             target_ph (float, optional): protonation pH for PDB2PQR. Defaults to 7.4.
             workdir (Path | str | None, optional): log directory. Defaults to the input file directory.
             quiet (bool, optional): log to file only. Defaults to False.
@@ -74,7 +71,6 @@ class ReadyPipeline:
         self.zinc : bool = zinc
         self.target_ph : float = target_ph
         self.keep_terminals : bool = keep_terminals
-        self.obabel = obabel
 
         # setup prefix and workdir
         # remove all extensions and get the true stem: ex. x.cif.gz -> x 

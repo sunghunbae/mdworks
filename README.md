@@ -19,6 +19,11 @@ $ cd mdworks
 $ pixi install
 ```
 
+`pixi install` also installs Open Babel (the conda-forge `openbabel` package), which
+`mdworks guess-smiles` uses through its Python bindings. A system `obabel` in PATH is
+not used. If you install mdworks without pixi (e.g. with pip), install Open Babel with
+its Python bindings into the same environment, e.g. `conda install -c conda-forge openbabel`.
+
 ## Jupyter Notebook
 
 ```sh
@@ -37,13 +42,12 @@ Supply a correct, independently verified ligand SMILES whenever a ligand is prep
 PDB coordinates cannot reliably determine bond orders, formal charges or stereochemistry.
 `ready --ligand-name` requires nonblank `--ligand-smiles`, even when Open Babel is installed.
 The Python APIs `ReadyPipeline` and `Editor.set_as_ligand` enforce the same rule.
-Receptor-only preparation is unchanged. `--obabel`/`obabel` remain accepted for compatibility
-but do not enable inference in preparation.
+Receptor-only preparation is unchanged.
 
 PDB-to-SMILES inference is set aside in an optional, experimental command:
 
 ```bash
-# needs Open Babel (obabel in PATH or --obabel); writes input_UNL_guess.smi only
+# uses the Open Babel installed by pixi; writes input_UNL_guess.smi only
 $ mdworks guess-smiles input.pdb --ligand-name UNL
 ```
 
@@ -61,7 +65,6 @@ Related code:
   output needs expert review.
 * `LigandFixer._ligand_prepare_from_smiles`: normal preparation using a supplied template;
   this is not PDB-to-SMILES inference. `set_as_ligand` calls only this method.
-* Historical commented conversion code remains in `editor.py` for reference.
 * `SimFileIO.load_SMILES` serializes a bond-ordered SDF molecule, not PDB coordinates;
   it is unaffected. Template-based PDB coordinate loading is also retained.
 

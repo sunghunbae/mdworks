@@ -5,7 +5,6 @@ imported inside each command, so ``mdworks --help`` and light commands start qui
 and only the libraries a command actually needs are loaded.
 """
 
-import shutil
 import cyclopts
 
 
@@ -205,7 +204,6 @@ def ready(
     separate_hetgens: bool = False,
     zinc: bool = True,
     keep_terminals: bool = True,
-    obabel: str | None = shutil.which("obabel"),
     ph: float = 7.4,
 ):
     """Ready the structure for relax
@@ -232,8 +230,6 @@ def ready(
         Handle zinc related issue
     keep_terminals: bool
         Keep input N/C-terminals or add missing residues at N/C-terminals
-    obabel: str
-        Ignored compatibility option; PDB-to-SMILES inference is disabled in ready.
     ph: float
         Target pH for protonation
     """
@@ -249,7 +245,6 @@ def ready(
         separate_hetgens= separate_hetgens,
         zinc= zinc,
         keep_terminals= keep_terminals,
-        obabel= obabel,
         target_ph= ph,
     ).run()
 
@@ -260,11 +255,11 @@ def guess_smiles(
     /,
     *,
     ligand_name: str,
-    obabel: str | None = None,
     output: str = "",
 ):
     """EXPERIMENTAL: guess a ligand SMILES from its PDB coordinates (Open Babel), for review
 
+    Uses the Open Babel (`openbabel`) package installed with mdworks, not an obabel in PATH.
     Bond orders, formal charges, tautomers and stereochemistry perceived from
     coordinates are often wrong. The guess is only written to a `_guess.smi` file;
     `ready` never uses it. Check it against a trusted source (e.g. the PDB Chemical
@@ -277,8 +272,6 @@ def guess_smiles(
         Input .pdb or .cif filename.
     ligand_name: str
         Ligand residue name (the first copy is used).
-    obabel: str
-        Path to the obabel executable. Defaults to obabel in PATH.
     output: str
         Output .smi filename. Defaults to `<prefix>_<ligand_name>_guess.smi`.
     """
@@ -292,7 +285,7 @@ def guess_smiles(
     out_path = Path(output) if output else in_path.parent / f"{prefix}_{ligand_name}_guess.smi"
 
     pdb_block, n_copies = ligand_residue_pdb_block(in_path, ligand_name)
-    smiles = guess_smiles_from_pdb_block(pdb_block, obabel)
+    smiles = guess_smiles_from_pdb_block(pdb_block)
 
     # sanity check: heavy-atom elements of the guess vs. the input residue
     pdb_mol = Chem.MolFromPDBBlock(pdb_block, removeHs=True, sanitize=False)

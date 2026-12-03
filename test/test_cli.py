@@ -260,21 +260,19 @@ def test_ready(work):
 
 
 @needs_ready
-@pytest.mark.parametrize("obabel", ["", "/must-not-run/obabel"])
 @pytest.mark.parametrize("smiles", ["", "   "])
-def test_ready_requires_user_smiles(work, monkeypatch, obabel, smiles):
-    """No automatic inference, even with an executable configured or blank SMILES."""
+def test_ready_requires_user_smiles(work, monkeypatch, smiles):
+    """No automatic inference with a missing or blank SMILES."""
     from mdworks.editor import LigandFixer
 
     def forbidden(*args, **kwargs):
-        """Fail if the experimental hook or external executable is invoked."""
+        """Fail if the experimental hook or Open Babel is invoked."""
         pytest.fail("Automatic PDB-to-SMILES inference was invoked")
 
     monkeypatch.setattr(LigandFixer, "_ligand_convert_pdb_to_smiles", forbidden)
-    monkeypatch.setattr("mdworks.editor.subprocess.run", forbidden)
+    monkeypatch.setattr("mdworks.editor._openbabel_pdb_to_smi", forbidden)
     with pytest.raises(ValueError, match="SMILES"):
-        mdworks("ready", "toy.pdb", "--ligand-name", "GTP", "--obabel", obabel,
-                "--ligand-smiles", smiles)
+        mdworks("ready", "toy.pdb", "--ligand-name", "GTP", "--ligand-smiles", smiles)
     assert not list(work.glob("*.smi"))
     assert not (work / "toy_X.pdb").exists()
 
@@ -286,20 +284,18 @@ def test_editor_requires_user_smiles(work, monkeypatch, smiles):
     from mdworks.editor import Editor
 
     def forbidden(*args, **kwargs):
-        """Fail if any external executable is invoked."""
-        pytest.fail("An external converter was invoked")
+        """Fail if Open Babel is invoked."""
+        pytest.fail("Open Babel was invoked")
 
-    monkeypatch.setattr("mdworks.editor.subprocess.run", forbidden)
+    monkeypatch.setattr("mdworks.editor._openbabel_pdb_to_smi", forbidden)
     with pytest.raises(ValueError, match="SMILES"):
-        Editor.load("toy.pdb").select(expr="GTP").extract().set_as_ligand(
-            "GTP", smiles=smiles, obabel="/must-not-run/obabel")
+        Editor.load("toy.pdb").select(expr="GTP").extract().set_as_ligand("GTP", smiles=smiles)
     assert not list(work.glob("*.smi"))
 
 
 @needs_ready
 def test_experimental_inference_is_explicit(work, monkeypatch):
     """The preserved hook is callable explicitly and warns that review is required."""
-    from types import SimpleNamespace
     from mdworks.editor import LigandFixer
 
     fixer = LigandFixer()
@@ -307,16 +303,15 @@ def test_experimental_inference_is_explicit(work, monkeypatch):
     fixer.mol_pdb_block = gemmi.read_structure(str(TOY)).make_pdb_string()
     calls = []
 
-    def converter(argv, **kwargs):
+    def converter(pdb_block):
         """Return a known SMILES instead of running a chemical inference engine."""
-        calls.append((argv, kwargs))
-        return SimpleNamespace(stdout=GTP_SMILES + "\tGTP\n")
+        calls.append(pdb_block)
+        return GTP_SMILES + "\tGTP\n"
 
-    monkeypatch.setattr("mdworks.editor.subprocess.run", converter)
+    monkeypatch.setattr("mdworks.editor._openbabel_pdb_to_smi", converter)
     monkeypatch.setattr(fixer, "_ligand_prepare_from_smiles", lambda smiles: calls.append(smiles))
-    fixer._ligand_convert_pdb_to_smiles(obabel="/explicit/obabel")
-    assert calls[0][0] == ["/explicit/obabel", "-ipdb", "-osmi"]
-    assert calls[0][1]["input"] == fixer.mol_pdb_block
+    fixer._ligand_convert_pdb_to_smiles()
+    assert calls[0] == fixer.mol_pdb_block
     assert calls[1] == GTP_SMILES
 
 
@@ -329,18 +324,16 @@ needs_rdkit = pytest.mark.skipif(not _have("rdkit"), reason="guess-smiles needs 
 
 @needs_rdkit
 def test_guess_smiles_writes_guess_only(work, monkeypatch, capsys):
-    """guess-smiles sends only the ligand to obabel and writes only the _guess.smi file."""
-    from types import SimpleNamespace
+    """guess-smiles sends only the ligand to Open Babel and writes only the _guess.smi file."""
     seen = {}
 
-    def converter(argv, **kwargs):
-        """Stand-in for obabel: record the input and return a known SMILES."""
-        seen["argv"], seen["input"] = argv, kwargs["input"]
-        return SimpleNamespace(stdout=GTP_SMILES + "\t\n")
+    def converter(pdb_block):
+        """Stand-in for Open Babel: record the input and return a known SMILES."""
+        seen["input"] = pdb_block
+        return GTP_SMILES + "\t\n"
 
-    monkeypatch.setattr("mdworks.editor.subprocess.run", converter)
-    mdworks("guess-smiles", "toy.pdb", "--ligand-name", "GTP", "--obabel", "/fake/obabel")
-    assert seen["argv"] == ["/fake/obabel", "-ipdb", "-osmi"]
+    monkeypatch.setattr("mdworks.editor._openbabel_pdb_to_smi", converter)
+    mdworks("guess-smiles", "toy.pdb", "--ligand-name", "GTP")
     records = [l for l in seen["input"].splitlines() if l.startswith(("ATOM", "HETATM"))]
     assert len(records) == 32 and all(l[17:20] == "GTP" for l in records)
     assert (work / "toy_GTP_guess.smi").read_text().strip() == GTP_SMILES
@@ -352,29 +345,47 @@ def test_guess_smiles_writes_guess_only(work, monkeypatch, capsys):
 @needs_rdkit
 def test_guess_smiles_warns_on_element_mismatch(work, monkeypatch, capsys):
     """A guess whose heavy atoms differ from the residue is flagged."""
-    from types import SimpleNamespace
-    monkeypatch.setattr("mdworks.editor.subprocess.run",
-                        lambda argv, **kw: SimpleNamespace(stdout="CCO\n"))
-    mdworks("guess-smiles", "toy.pdb", "--ligand-name", "GTP", "--obabel", "/fake/obabel",
-            "--output", "x.smi")
+    monkeypatch.setattr("mdworks.editor._openbabel_pdb_to_smi", lambda pdb_block: "CCO\n")
+    mdworks("guess-smiles", "toy.pdb", "--ligand-name", "GTP", "--output", "x.smi")
     assert (work / "x.smi").read_text().strip() == "CCO"
     assert "WARNING: heavy atoms differ" in capsys.readouterr().out
 
 
 @needs_rdkit
-@pytest.mark.parametrize("args, match", [
-    (("--ligand-name", "XYZ", "--obabel", "/fake/obabel"), "no residue named XYZ"),
-    (("--ligand-name", "GTP", "--obabel", "/does/not/exist/obabel"), "Open Babel"),
-])
-def test_guess_smiles_errors(work, args, match):
-    """Unknown ligand names and a missing obabel fail without writing a file."""
-    with pytest.raises(ValueError, match=match):
-        mdworks("guess-smiles", "toy.pdb", *args)
+def test_guess_smiles_unknown_ligand(work, monkeypatch):
+    """An unknown ligand name fails without calling Open Babel or writing a file."""
+    monkeypatch.setattr("mdworks.editor._openbabel_pdb_to_smi",
+                        lambda pdb_block: pytest.fail("Open Babel was invoked"))
+    with pytest.raises(ValueError, match="no residue named XYZ"):
+        mdworks("guess-smiles", "toy.pdb", "--ligand-name", "XYZ")
     assert not list(work.glob("*.smi"))
 
 
 @needs_rdkit
-@pytest.mark.skipif(shutil.which("obabel") is None, reason="obabel not installed")
+def test_guess_smiles_without_openbabel(work, monkeypatch):
+    """Without the openbabel package it fails clearly, even if an obabel is in PATH."""
+    import sys
+    monkeypatch.setitem(sys.modules, "openbabel", None)  # makes the import fail
+    monkeypatch.setenv("PATH", "/must-not-be-used")
+    with pytest.raises(ValueError, match="Open Babel"):
+        mdworks("guess-smiles", "toy.pdb", "--ligand-name", "GTP")
+    assert not list(work.glob("*.smi"))
+
+
+@pytest.mark.parametrize("command", [
+    ["ready", "toy.pdb", "--ligand-name", "GTP", "--ligand-smiles", GTP_SMILES],
+    ["guess-smiles", "toy.pdb", "--ligand-name", "GTP"],
+])
+def test_obabel_option_removed(work, command):
+    """--obabel (a system obabel path) is no longer accepted by ready or guess-smiles."""
+    from cyclopts.exceptions import UnknownOptionError
+    with pytest.raises(UnknownOptionError):
+        app([*command, "--obabel", "/usr/bin/obabel"], exit_on_error=False, print_error=False)
+    assert sorted(p.name for p in work.iterdir()) == ["toy.pdb"]
+
+
+@needs_rdkit
+@pytest.mark.skipif(not _have("openbabel"), reason="openbabel not installed")
 def test_guess_smiles_real_obabel(work):
     """With real Open Babel the guess parses and has GTP's heavy atoms (it may still be wrong)."""
     from collections import Counter

@@ -10,8 +10,6 @@ from collections import defaultdict
 
 import re
 import gzip
-import shutil
-import subprocess
 import string
 import logging
 import numpy as np
@@ -47,7 +45,25 @@ def ligand_residue_pdb_block(path: str | Path, resname: str) -> tuple[str, int]:
     return st.make_pdb_string(gemmi.PdbWriteOptions(minimal=True)), len(copies)
 
 
-def guess_smiles_from_pdb_block(pdb_block: str, obabel: str | None = None) -> str:
+def _openbabel_pdb_to_smi(pdb_block: str) -> str:
+    """Convert a PDB block to Open Babel 'smi' text (same as `obabel -ipdb -osmi`).
+
+    Uses the Open Babel Python bindings of the current environment (the `openbabel`
+    pixi/conda dependency of mdworks), never an obabel executable found in PATH.
+
+    Raises:
+        ValueError: if the openbabel package cannot be imported.
+    """
+    try:
+        from openbabel import pybel
+    except ImportError as exc:
+        raise ValueError("Guessing a SMILES needs Open Babel (the `openbabel` package, a pixi "
+                         "dependency of mdworks), which could not be imported; run "
+                         "`pixi install` or install openbabel into this environment.") from exc
+    return pybel.readstring("pdb", pdb_block).write("smi")
+
+
+def guess_smiles_from_pdb_block(pdb_block: str) -> str:
     """EXPERIMENTAL: guess a ligand SMILES from its PDB coordinates with Open Babel.
 
     Bond orders, formal charges, tautomers and stereochemistry perceived from
@@ -57,21 +73,16 @@ def guess_smiles_from_pdb_block(pdb_block: str, obabel: str | None = None) -> st
 
     Args:
         pdb_block (str): PDB-format text of a single ligand molecule.
-        obabel (str | None, optional): path to the obabel executable. Defaults to obabel in PATH.
 
     Raises:
-        ValueError: if Open Babel is not found, fails, or returns no SMILES.
+        ValueError: if Open Babel is not installed, fails, or returns no SMILES.
     """
-    executable = obabel or shutil.which("obabel")
-    if not executable:
-        raise ValueError("Guessing a SMILES needs Open Babel (obabel), which was not found; "
-                         "install it or give its path with --obabel.")
     try:
-        result = subprocess.run([executable, "-ipdb", "-osmi"], input=pdb_block,
-                                capture_output=True, text=True, check=True)
-    except (OSError, subprocess.CalledProcessError) as exc:
+        output = _openbabel_pdb_to_smi(pdb_block).strip()
+    except ValueError:
+        raise
+    except Exception as exc:
         raise ValueError(f"Open Babel PDB-to-SMILES inference failed: {exc}") from exc
-    output = result.stdout.strip()
     if not output:
         raise ValueError("Open Babel returned no SMILES.")
     return output.split(maxsplit=1)[0]
@@ -128,7 +139,6 @@ class LigandFixer:
         
         self.mol_source = Chem.MolFromPDBBlock(self.mol_pdb_block, removeHs=True, sanitize=False)
 
-        # obabel (below) reads this file, so write it first
         with open(pdbfile, 'w') as f:
             f.write(self.mol_pdb_block)
 
@@ -156,7 +166,7 @@ class LigandFixer:
             
 
 
-    def _ligand_convert_pdb_to_smiles(self, smiles: str = "", obabel: str | None = None) -> None:
+    def _ligand_convert_pdb_to_smiles(self, smiles: str = "") -> None:
         """Experimental, explicit-only legacy inference hook (see `mdworks guess-smiles`).
 
         Not called by ready or set_as_ligand. Inferred bond orders, charges and
@@ -165,37 +175,8 @@ class LigandFixer:
         """
         if not (smiles or "").strip():
             logger.warning("Experimental PDB-to-SMILES inference: manually verify the result before use.")
-            smiles = guess_smiles_from_pdb_block(self.mol_pdb_block, obabel)
+            smiles = guess_smiles_from_pdb_block(self.mol_pdb_block)
         self._ligand_prepare_from_smiles(smiles)
-
-    # Historical implementation retained below for reference; never executed.
-    # def _ligand_convert_pdb_to_smiles(self, obabel: str = shutil.which("obabel")) -> None:
-    #     pdbfile = f"{self.prefix}_{self.mol_resname}.pdb"
-    #     smifile = f"{self.prefix}_{self.mol_resname}.smi"
-    #     assert self.mol_pdb_block, "Molecule PDB block is not set"
-    #     try:
-    #         with open(pdbfile, 'w') as f:
-    #             f.write(self.mol_pdb_block)
-
-    #         result = subprocess.run([obabel, "-ipdb", pdbfile, "-osmi"], 
-    #                                 capture_output=True, 
-    #                                 text=True, 
-    #                                 check=True
-    #                                 )
-    #         output = result.stdout.strip()
-    #         if output:
-    #             smiles, name = output.split(maxsplit=1) # ex. <SMILES> <Name>
-    #             with open(smifile, "w") as f:
-    #                 f.write(f"{smiles}\n")
-
-    #             self.mol_smiles = smiles
-    #             self.mol_target = Chem.MolFromSmiles(smiles)
-    #             self.mol_source = Chem.MolFromPDBBlock(self.mol_pdb_block, removeHs=True, sanitize=False)
-
-    #         else:
-    #             raise ValueError(f"Openbabel returned no SMILES from {pdbfile}.")
-    #     except subprocess.CalledProcessError as e:
-    #         raise ValueError(f"Openbabel failed on {pdbfile}: {e}")
         
 
     
@@ -1043,11 +1024,9 @@ class Editor(LigandFixer):
         return residue_group
     
     
-    def set_as_ligand(self, resname: str, smiles: str = "", obabel: str = shutil.which("obabel"),
+    def set_as_ligand(self, resname: str, smiles: str = "",
                       max_displacement: float | None = None) -> "Editor":
         """Prepare a ligand using a required, verified user SMILES (never infer it).
-
-        The obabel argument is retained for compatibility but ignored.
 
         Args:
             max_displacement (float | None): flat-bottom width (A) of the heavy-atom
