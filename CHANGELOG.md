@@ -1,6 +1,8 @@
-## Unreleased
-* Ligand preparation now requires a correct user-supplied SMILES; missing or blank
-  SMILES fails even when Open Babel is available. Receptor-only preparation is unchanged.
+## 0.30.0
+* **Breaking** [`ready`] ligand preparation now requires a correct user-supplied SMILES
+  (`--ligand-smiles`); missing or blank SMILES fails even when Open Babel is available,
+  instead of silently guessing it. Receptor-only preparation is unchanged. The same
+  applies to `ReadyPipeline` and `Editor.set_as_ligand`.
 * Separated template-based preparation from the preserved experimental PDB-to-SMILES
   hook.
 * [`guess-smiles`] new optional, experimental command: guesses a ligand SMILES from its
