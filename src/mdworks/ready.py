@@ -48,7 +48,7 @@ class ReadyPipeline:
             in_file (str | Path): input .pdb or .cif(.gz) file (must exist).
             ligand_resname (str | None, optional): ligand residue name. Defaults to None (no ligand).
             ligand_smiles (str | None, optional): ligand SMILES used as bond-order template.
-                Defaults to None (perceived with obabel).
+                Required when ligand_resname is set; never inferred from PDB.
             ligand_max_displacement (float | None, optional): free displacement (A) of ligand
                 heavy atoms in the restrained MMFF optimization. Defaults to None (Editor default).
             remove_altloc (bool, optional): remove alternative conformations. Defaults to True.
@@ -56,7 +56,7 @@ class ReadyPipeline:
             separate_hetgens (bool, optional): new chains for hetero groups. Defaults to False.
             zinc (bool, optional): handle zinc-coordinating cysteines. Defaults to True.
             keep_terminals (bool, optional): do not add missing N/C-terminal residues. Defaults to True.
-            obabel (str | None, optional): path to the obabel executable. Defaults to the one in PATH.
+            obabel (str | None, optional): ignored compatibility argument; automatic inference is disabled.
             target_ph (float, optional): protonation pH for PDB2PQR. Defaults to 7.4.
             workdir (Path | str | None, optional): log directory. Defaults to the input file directory.
             quiet (bool, optional): log to file only. Defaults to False.
@@ -106,8 +106,12 @@ class ReadyPipeline:
         """Run the whole pipeline and write the output files (see the class docstring).
 
         Raises:
-            ValueError: if a ligand name is given without SMILES and obabel is not available.
+            ValueError: if a ligand name is given without a nonblank user SMILES.
         """
+        if self.ligand_resname and not (self.ligand_smiles or "").strip():
+            raise ValueError(
+                f"ligand {self.ligand_resname}: a correct SMILES (--ligand-smiles) is required; "
+                "automatic PDB-to-SMILES inference is disabled.")
         self.editor = self.editor.standardize_chain_id()
         # _atom_site.auth_asym_id is changed to standard chain id,
         # but _atom_site.label_asym_id is not changed, so we need to update it to match the new chain id.
@@ -125,22 +129,15 @@ class ReadyPipeline:
         if self.zinc:
             self.zn_cys = self.editor.find_zn_coord_cys(model_idx=0)
 
-        if self.ligand_resname and not (self.ligand_smiles or self.obabel):
-            # the ligand would otherwise be left in the receptor without bond orders
-            raise ValueError(
-                f"ligand {self.ligand_resname}: give its SMILES (--ligand-smiles) "
-                f"or install Open Babel (obabel) to perceive it")
-
         if self.ligand_resname:
-            # a user SMILES is used as the bond-order template; obabel is only
-            # needed to perceive the SMILES when none is given
+            # Only a verified user SMILES supplies the bond-order template.
             logger.info(f"Step 1 - Gemmi extracting ligand {self.ligand_resname} ...")
             self.editor = self.editor.select(expr=self.ligand_resname)
             self.ligand = self.editor.extract().set_as_ligand(
-                resname=self.ligand_resname, smiles=self.ligand_smiles, obabel=self.obabel,
+                resname=self.ligand_resname, smiles=self.ligand_smiles,
                 max_displacement=self.ligand_max_displacement)
-            # set_as_ligand() will call LigandFixer._ligand_convert_pdb_to_smiles()
-            # to fix the ligand, and will save the fixed ligand to .pdb and .smi files
+            # set_as_ligand() uses _ligand_prepare_from_smiles(), never inference.
+            # The verified SMILES is saved to .smi alongside the fixed ligand.
             self.receptor = self.editor.delete() # remaining receptor after ligand extraction
         else:
             self.receptor = self.editor

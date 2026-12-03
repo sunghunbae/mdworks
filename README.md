@@ -31,6 +31,29 @@ $ jupyter lab
 
 # Usage
 
+## Ligand SMILES policy
+
+Supply a correct, independently verified ligand SMILES whenever a ligand is prepared.
+PDB coordinates cannot reliably determine bond orders, formal charges or stereochemistry.
+`ready --ligand-name` requires nonblank `--ligand-smiles`, even when Open Babel is installed.
+The Python APIs `ReadyPipeline` and `Editor.set_as_ligand` enforce the same rule.
+Receptor-only preparation is unchanged. `--obabel`/`obabel` remain accepted for compatibility
+but do not enable inference in preparation.
+
+PDB-to-SMILES code has been set aside, not deleted:
+* `LigandFixer._ligand_convert_pdb_to_smiles`: experimental, explicit-only legacy hook;
+  reserved for a future optional command. It invokes Open Babel only when explicitly called
+  without a SMILES and warns that its output needs expert review.
+* `LigandFixer._ligand_prepare_from_smiles`: normal preparation using a supplied template;
+  this is not PDB-to-SMILES inference. `set_as_ligand` calls only this method.
+* Historical commented conversion code remains in `editor.py` for reference.
+* `SimFileIO.load_SMILES` serializes a bond-ordered SDF molecule, not PDB coordinates;
+  it is unaffected. Template-based PDB coordinate loading is also retained.
+
+No optional inference CLI is exposed yet. Do not treat inferred SMILES as chemically
+validated or feed it into production preparation without checking it independently.
+The old `guess_smiles` changelog entry is historical, not an available command.
+
 ## Command-line interface workflow
 
 2RAP (The small G protein RAP2A in complex with GTP)
@@ -41,9 +64,8 @@ $ mdworks --help
 $ mdworks ready --help
 
 # fix input PDB using PDBFixer and PDB2PQR; the ligand (residue name UNL) is extracted,
-# its bond orders are assigned (from --ligand-smiles or Open Babel) and it is merged back
+# its bond orders are assigned from REQUIRED, verified --ligand-smiles and it is merged back
 # -> input_complex.cif (also input_UNL.pdb / .sdf / .smi)
-$ mdworks ready input.pdb --ligand-name UNL
 $ mdworks ready input.pdb --ligand-name UNL --ligand-smiles "$(cat input_UNL.smi)"
 
 # optional: keep only selected residues to reduce system size for MD

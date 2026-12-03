@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 class LigandFixer:
-    """Assign bond orders to a ligand from SMILES/obabel and optimize it with restrained MMFF."""
+    """Assign bond orders from verified user SMILES and optimize with restrained MMFF."""
 
     def __init__(self, 
                  max_displacement: float = 0.2,
@@ -56,16 +56,19 @@ class LigandFixer:
          
 
 
-    def _ligand_convert_pdb_to_smiles(self, smiles: str = "", obabel: str = shutil.which("obabel")) -> None:
+    def _ligand_prepare_from_smiles(self, smiles: str) -> None:
         """Build the source (PDB) and target (bond-ordered) RDKit molecules of the ligand.
 
         Writes `<prefix>_<resname>.pdb` and `.smi`. The bond orders come from `smiles`
-        when given, otherwise they are perceived with obabel.
+        supplied by the user. PDB-to-SMILES inference is never performed here.
 
         Args:
             smiles (str, optional): ligand SMILES template. Defaults to "".
-            obabel (str, optional): path to the obabel executable. Defaults to the one in PATH.
+            A correct, independently verified SMILES is required.
         """
+        smiles = (smiles or "").strip()
+        if not smiles:
+            raise ValueError("A correct ligand SMILES is required; automatic PDB-to-SMILES inference is disabled.")
         pdbfile = f"{self.prefix}_{self.mol_resname}.pdb"
         smifile = f"{self.prefix}_{self.mol_resname}.smi"
         assert self.mol_pdb_block, "Molecule PDB block is not set"
@@ -94,28 +97,37 @@ class LigandFixer:
                 # Assign correct bond orders from the SMILES template to the 3D PDB coordinates
             except ValueError as e:
                 raise ValueError(f"Could not map SMILES to PDB coordinates. Ensure atom counts/types match: {e}")
-        else:
-            try:
-                # Fallback to OpenBabel perception if no user SMILES is provided
-                result = subprocess.run(
-                    [obabel, "-ipdb", pdbfile, "-osmi"], 
-                    capture_output=True, text=True, check=True
-                )
-                output = result.stdout.strip()
-                if output:
-                    smiles = output.split(maxsplit=1)[0]
-                    self.mol_smiles = smiles
-                    self.mol_target = Chem.MolFromSmiles(smiles)
-                else:
-                    raise ValueError(f"Openbabel returned no SMILES from {pdbfile}.")
-            except subprocess.CalledProcessError as e:
-                raise ValueError(f"Openbabel failed on {pdbfile}: {e}")
 
         with open(smifile, "w") as f:
                 f.write(f"{self.mol_smiles}\n")
             
 
 
+    def _ligand_convert_pdb_to_smiles(self, smiles: str = "", obabel: str | None = None) -> None:
+        """Experimental, explicit-only legacy inference hook, reserved for an optional command.
+
+        Not called by ready or set_as_ligand. Inferred bond orders, charges and
+        stereochemistry may be wrong and MUST be reviewed before preparation.
+        Passing a verified SMILES bypasses inference for compatibility.
+        """
+        if not (smiles or "").strip():
+            executable = obabel or shutil.which("obabel")
+            if not executable:
+                raise ValueError("Experimental PDB-to-SMILES inference requires Open Babel.")
+            logger.warning("Experimental PDB-to-SMILES inference: manually verify the result before use.")
+            try:
+                result = subprocess.run(
+                    [executable, "-ipdb", "-osmi"], input=self.mol_pdb_block,
+                    capture_output=True, text=True, check=True)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                raise ValueError(f"Open Babel PDB-to-SMILES inference failed: {exc}") from exc
+            output = result.stdout.strip()
+            if not output:
+                raise ValueError("Open Babel returned no SMILES.")
+            smiles = output.split(maxsplit=1)[0]
+        self._ligand_prepare_from_smiles(smiles)
+
+    # Historical implementation retained below for reference; never executed.
     # def _ligand_convert_pdb_to_smiles(self, obabel: str = shutil.which("obabel")) -> None:
     #     pdbfile = f"{self.prefix}_{self.mol_resname}.pdb"
     #     smifile = f"{self.prefix}_{self.mol_resname}.smi"
@@ -992,7 +1004,9 @@ class Editor(LigandFixer):
     
     def set_as_ligand(self, resname: str, smiles: str = "", obabel: str = shutil.which("obabel"),
                       max_displacement: float | None = None) -> "Editor":
-        """Set ligand name and SMILES for structure (ligand)
+        """Prepare a ligand using a required, verified user SMILES (never infer it).
+
+        The obabel argument is retained for compatibility but ignored.
 
         Args:
             max_displacement (float | None): flat-bottom width (A) of the heavy-atom
@@ -1006,7 +1020,7 @@ class Editor(LigandFixer):
         self.is_ligand = True
         self.mol_resname = resname
         self.mol_pdb_block = self.structure.make_pdb_string()
-        self._ligand_convert_pdb_to_smiles(smiles=smiles, obabel=obabel)
+        self._ligand_prepare_from_smiles(smiles=smiles)
         self._ligand_copy_positions()
         self._ligand_optimize(save=True)
         return self

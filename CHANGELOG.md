@@ -1,3 +1,10 @@
+## Unreleased
+* Ligand preparation now requires a correct user-supplied SMILES; missing or blank
+  SMILES fails even when Open Babel is available. Receptor-only preparation is unchanged.
+* Separated template-based preparation from the preserved experimental PDB-to-SMILES
+  hook, reserved for an optional command; no inference CLI is exposed yet.
+* Kept obabel arguments as ignored compatibility options in normal preparation.
+
 ## 0.29.0
 - [CLI] faster startup: heavy libraries are imported lazily, only by the command that needs them (`mdworks --help` ~1.3 s -> ~0.4 s)
 - [`cifinfo`/`cif2seq`] mmCIF helpers use gemmi instead of Biopython (same results; reads .cif.gz); `biopython` is no longer a dependency

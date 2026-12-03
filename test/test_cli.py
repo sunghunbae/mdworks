@@ -259,10 +259,64 @@ def test_ready(work):
 
 
 @needs_ready
-def test_ready_needs_smiles_or_obabel(work):
-    """Without SMILES and without obabel the ligand cannot be perceived."""
+@pytest.mark.parametrize("obabel", ["", "/must-not-run/obabel"])
+@pytest.mark.parametrize("smiles", ["", "   "])
+def test_ready_requires_user_smiles(work, monkeypatch, obabel, smiles):
+    """No automatic inference, even with an executable configured or blank SMILES."""
+    from mdworks.editor import LigandFixer
+
+    def forbidden(*args, **kwargs):
+        """Fail if the experimental hook or external executable is invoked."""
+        pytest.fail("Automatic PDB-to-SMILES inference was invoked")
+
+    monkeypatch.setattr(LigandFixer, "_ligand_convert_pdb_to_smiles", forbidden)
+    monkeypatch.setattr("mdworks.editor.subprocess.run", forbidden)
     with pytest.raises(ValueError, match="SMILES"):
-        mdworks("ready", "toy.pdb", "--ligand-name", "GTP", "--obabel", "")
+        mdworks("ready", "toy.pdb", "--ligand-name", "GTP", "--obabel", obabel,
+                "--ligand-smiles", smiles)
+    assert not list(work.glob("*.smi"))
+    assert not (work / "toy_X.pdb").exists()
+
+
+@needs_ready
+@pytest.mark.parametrize("smiles", [None, "", "   "])
+def test_editor_requires_user_smiles(work, monkeypatch, smiles):
+    """The Python Editor API cannot silently fall back to inference either."""
+    from mdworks.editor import Editor
+
+    def forbidden(*args, **kwargs):
+        """Fail if any external executable is invoked."""
+        pytest.fail("An external converter was invoked")
+
+    monkeypatch.setattr("mdworks.editor.subprocess.run", forbidden)
+    with pytest.raises(ValueError, match="SMILES"):
+        Editor.load("toy.pdb").select(expr="GTP").extract().set_as_ligand(
+            "GTP", smiles=smiles, obabel="/must-not-run/obabel")
+    assert not list(work.glob("*.smi"))
+
+
+@needs_ready
+def test_experimental_inference_is_explicit(work, monkeypatch):
+    """The preserved hook is callable explicitly and warns that review is required."""
+    from types import SimpleNamespace
+    from mdworks.editor import LigandFixer
+
+    fixer = LigandFixer()
+    fixer.prefix, fixer.mol_resname = "toy", "GTP"
+    fixer.mol_pdb_block = gemmi.read_structure(str(TOY)).make_pdb_string()
+    calls = []
+
+    def converter(argv, **kwargs):
+        """Return a known SMILES instead of running a chemical inference engine."""
+        calls.append((argv, kwargs))
+        return SimpleNamespace(stdout=GTP_SMILES + "\tGTP\n")
+
+    monkeypatch.setattr("mdworks.editor.subprocess.run", converter)
+    monkeypatch.setattr(fixer, "_ligand_prepare_from_smiles", lambda smiles: calls.append(smiles))
+    fixer._ligand_convert_pdb_to_smiles(obabel="/explicit/obabel")
+    assert calls[0][0] == ["/explicit/obabel", "-ipdb", "-osmi"]
+    assert calls[0][1]["input"] == fixer.mol_pdb_block
+    assert calls[1] == GTP_SMILES
 
 
 # --------------------------------------------------------------------------- #

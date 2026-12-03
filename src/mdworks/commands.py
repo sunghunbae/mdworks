@@ -217,7 +217,7 @@ def ready(
     ligand_name: str
         Ligand residue name
     ligand_smiles: str
-        Ligand SMILES
+        Correct, verified ligand SMILES (required with --ligand-name; never inferred).
     ligand_max_displacement: float
         Distance (A) each ligand heavy atom may move from the input position without
         penalty during the restrained MMFF optimization. Smaller keeps the input pose
@@ -233,7 +233,7 @@ def ready(
     keep_terminals: bool
         Keep input N/C-terminals or add missing residues at N/C-terminals
     obabel: str
-        Path to the obabel executable
+        Ignored compatibility option; PDB-to-SMILES inference is disabled in ready.
     ph: float
         Target pH for protonation
     """
