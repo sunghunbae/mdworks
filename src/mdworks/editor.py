@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__all__ = ['Editor',]
+__all__ = ['Editor', 'ligand_residue_pdb_block', 'guess_smiles_from_pdb_block']
 
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -22,6 +22,59 @@ from rdkit.Chem import AllChem
 
 from .utils import setup_logger
 logger = logging.getLogger(__name__)
+
+
+def ligand_residue_pdb_block(path: str | Path, resname: str) -> tuple[str, int]:
+    """Return the PDB block of the first `resname` residue in `path` and its number of copies.
+
+    Only that one residue (first model) is kept, so the block describes a single molecule.
+
+    Raises:
+        ValueError: if no residue is named `resname`.
+    """
+    st = gemmi.read_structure(str(path))
+    while len(st) > 1:
+        del st[len(st) - 1]
+    copies = [(chain.name, i) for chain in st[0] for i, res in enumerate(chain) if res.name == resname]
+    if not copies:
+        raise ValueError(f"no residue named {resname} in {path}")
+    keep_chain, keep_index = copies[0]
+    for chain in st[0]:
+        for i in reversed(range(len(chain))):
+            if not (chain.name == keep_chain and i == keep_index):
+                del chain[i]
+    st.remove_empty_chains()
+    return st.make_pdb_string(gemmi.PdbWriteOptions(minimal=True)), len(copies)
+
+
+def guess_smiles_from_pdb_block(pdb_block: str, obabel: str | None = None) -> str:
+    """EXPERIMENTAL: guess a ligand SMILES from its PDB coordinates with Open Babel.
+
+    Bond orders, formal charges, tautomers and stereochemistry perceived from
+    coordinates are often wrong, so the result must be reviewed by the user. It is only
+    used by the optional `mdworks guess-smiles` command and the explicit
+    LigandFixer._ligand_convert_pdb_to_smiles hook, never by ready or set_as_ligand.
+
+    Args:
+        pdb_block (str): PDB-format text of a single ligand molecule.
+        obabel (str | None, optional): path to the obabel executable. Defaults to obabel in PATH.
+
+    Raises:
+        ValueError: if Open Babel is not found, fails, or returns no SMILES.
+    """
+    executable = obabel or shutil.which("obabel")
+    if not executable:
+        raise ValueError("Guessing a SMILES needs Open Babel (obabel), which was not found; "
+                         "install it or give its path with --obabel.")
+    try:
+        result = subprocess.run([executable, "-ipdb", "-osmi"], input=pdb_block,
+                                capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise ValueError(f"Open Babel PDB-to-SMILES inference failed: {exc}") from exc
+    output = result.stdout.strip()
+    if not output:
+        raise ValueError("Open Babel returned no SMILES.")
+    return output.split(maxsplit=1)[0]
 
 
 class LigandFixer:
@@ -104,27 +157,15 @@ class LigandFixer:
 
 
     def _ligand_convert_pdb_to_smiles(self, smiles: str = "", obabel: str | None = None) -> None:
-        """Experimental, explicit-only legacy inference hook, reserved for an optional command.
+        """Experimental, explicit-only legacy inference hook (see `mdworks guess-smiles`).
 
         Not called by ready or set_as_ligand. Inferred bond orders, charges and
         stereochemistry may be wrong and MUST be reviewed before preparation.
         Passing a verified SMILES bypasses inference for compatibility.
         """
         if not (smiles or "").strip():
-            executable = obabel or shutil.which("obabel")
-            if not executable:
-                raise ValueError("Experimental PDB-to-SMILES inference requires Open Babel.")
             logger.warning("Experimental PDB-to-SMILES inference: manually verify the result before use.")
-            try:
-                result = subprocess.run(
-                    [executable, "-ipdb", "-osmi"], input=self.mol_pdb_block,
-                    capture_output=True, text=True, check=True)
-            except (OSError, subprocess.CalledProcessError) as exc:
-                raise ValueError(f"Open Babel PDB-to-SMILES inference failed: {exc}") from exc
-            output = result.stdout.strip()
-            if not output:
-                raise ValueError("Open Babel returned no SMILES.")
-            smiles = output.split(maxsplit=1)[0]
+            smiles = guess_smiles_from_pdb_block(self.mol_pdb_block, obabel)
         self._ligand_prepare_from_smiles(smiles)
 
     # Historical implementation retained below for reference; never executed.

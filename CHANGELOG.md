@@ -2,7 +2,10 @@
 * Ligand preparation now requires a correct user-supplied SMILES; missing or blank
   SMILES fails even when Open Babel is available. Receptor-only preparation is unchanged.
 * Separated template-based preparation from the preserved experimental PDB-to-SMILES
-  hook, reserved for an optional command; no inference CLI is exposed yet.
+  hook.
+* [`guess-smiles`] new optional, experimental command: guesses a ligand SMILES from its
+  PDB coordinates with Open Babel and writes `<prefix>_<ligand>_guess.smi` for review only
+  (never used by `ready`); warns about heavy-atom mismatches and multiple ligand copies.
 * Kept obabel arguments as ignored compatibility options in normal preparation.
 
 ## 0.29.0

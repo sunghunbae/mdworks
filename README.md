@@ -40,19 +40,33 @@ The Python APIs `ReadyPipeline` and `Editor.set_as_ligand` enforce the same rule
 Receptor-only preparation is unchanged. `--obabel`/`obabel` remain accepted for compatibility
 but do not enable inference in preparation.
 
-PDB-to-SMILES code has been set aside, not deleted:
+PDB-to-SMILES inference is set aside in an optional, experimental command:
+
+```bash
+# needs Open Babel (obabel in PATH or --obabel); writes input_UNL_guess.smi only
+$ mdworks guess-smiles input.pdb --ligand-name UNL
+```
+
+The guess is for review only and `ready` never reads it. Check it against a trusted source
+(e.g. the PDB Chemical Component Dictionary), correct it, and then pass it with
+`--ligand-smiles`. For the GTP of the toy test system, for example, Open Babel guesses the
+wrong guanine tautomer although every heavy atom matches. The command only warns about
+mismatched heavy-atom elements, multiple ligand copies, or a SMILES RDKit cannot parse.
+
+Related code:
+* `editor.guess_smiles_from_pdb_block` / `editor.ligand_residue_pdb_block`: used by
+  `guess-smiles`.
 * `LigandFixer._ligand_convert_pdb_to_smiles`: experimental, explicit-only legacy hook;
-  reserved for a future optional command. It invokes Open Babel only when explicitly called
-  without a SMILES and warns that its output needs expert review.
+  it invokes Open Babel only when explicitly called without a SMILES and warns that its
+  output needs expert review.
 * `LigandFixer._ligand_prepare_from_smiles`: normal preparation using a supplied template;
   this is not PDB-to-SMILES inference. `set_as_ligand` calls only this method.
 * Historical commented conversion code remains in `editor.py` for reference.
 * `SimFileIO.load_SMILES` serializes a bond-ordered SDF molecule, not PDB coordinates;
   it is unaffected. Template-based PDB coordinate loading is also retained.
 
-No optional inference CLI is exposed yet. Do not treat inferred SMILES as chemically
-validated or feed it into production preparation without checking it independently.
-The old `guess_smiles` changelog entry is historical, not an available command.
+Do not treat a guessed SMILES as chemically validated or feed it into production
+preparation without checking it independently.
 
 ## Command-line interface workflow
 

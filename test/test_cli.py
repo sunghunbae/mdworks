@@ -102,7 +102,8 @@ def test_help_lists_all_commands(capsys):
     mdworks("--help")
     out = capsys.readouterr().out
     for command in ("cifinfo", "cif2seq", "cif2pdb", "pdb2cif", "peek", "delete", "reorder",
-                    "rename", "split", "ready", "relax", "build", "equi", "prod"):
+                    "rename", "split", "ready", "guess-smiles", "relax", "build", "equi",
+                    "prod"):
         assert command in out
 
 
@@ -317,6 +318,72 @@ def test_experimental_inference_is_explicit(work, monkeypatch):
     assert calls[0][0] == ["/explicit/obabel", "-ipdb", "-osmi"]
     assert calls[0][1]["input"] == fixer.mol_pdb_block
     assert calls[1] == GTP_SMILES
+
+
+# --------------------------------------------------------------------------- #
+# guess-smiles (optional, experimental)
+# --------------------------------------------------------------------------- #
+
+needs_rdkit = pytest.mark.skipif(not _have("rdkit"), reason="guess-smiles needs rdkit")
+
+
+@needs_rdkit
+def test_guess_smiles_writes_guess_only(work, monkeypatch, capsys):
+    """guess-smiles sends only the ligand to obabel and writes only the _guess.smi file."""
+    from types import SimpleNamespace
+    seen = {}
+
+    def converter(argv, **kwargs):
+        """Stand-in for obabel: record the input and return a known SMILES."""
+        seen["argv"], seen["input"] = argv, kwargs["input"]
+        return SimpleNamespace(stdout=GTP_SMILES + "\t\n")
+
+    monkeypatch.setattr("mdworks.editor.subprocess.run", converter)
+    mdworks("guess-smiles", "toy.pdb", "--ligand-name", "GTP", "--obabel", "/fake/obabel")
+    assert seen["argv"] == ["/fake/obabel", "-ipdb", "-osmi"]
+    records = [l for l in seen["input"].splitlines() if l.startswith(("ATOM", "HETATM"))]
+    assert len(records) == 32 and all(l[17:20] == "GTP" for l in records)
+    assert (work / "toy_GTP_guess.smi").read_text().strip() == GTP_SMILES
+    assert sorted(p.name for p in work.iterdir()) == ["toy.pdb", "toy_GTP_guess.smi"]
+    out = capsys.readouterr().out
+    assert "GUESSED (unverified)" in out and "Verify" in out and "WARNING" not in out
+
+
+@needs_rdkit
+def test_guess_smiles_warns_on_element_mismatch(work, monkeypatch, capsys):
+    """A guess whose heavy atoms differ from the residue is flagged."""
+    from types import SimpleNamespace
+    monkeypatch.setattr("mdworks.editor.subprocess.run",
+                        lambda argv, **kw: SimpleNamespace(stdout="CCO\n"))
+    mdworks("guess-smiles", "toy.pdb", "--ligand-name", "GTP", "--obabel", "/fake/obabel",
+            "--output", "x.smi")
+    assert (work / "x.smi").read_text().strip() == "CCO"
+    assert "WARNING: heavy atoms differ" in capsys.readouterr().out
+
+
+@needs_rdkit
+@pytest.mark.parametrize("args, match", [
+    (("--ligand-name", "XYZ", "--obabel", "/fake/obabel"), "no residue named XYZ"),
+    (("--ligand-name", "GTP", "--obabel", "/does/not/exist/obabel"), "Open Babel"),
+])
+def test_guess_smiles_errors(work, args, match):
+    """Unknown ligand names and a missing obabel fail without writing a file."""
+    with pytest.raises(ValueError, match=match):
+        mdworks("guess-smiles", "toy.pdb", *args)
+    assert not list(work.glob("*.smi"))
+
+
+@needs_rdkit
+@pytest.mark.skipif(shutil.which("obabel") is None, reason="obabel not installed")
+def test_guess_smiles_real_obabel(work):
+    """With real Open Babel the guess parses and has GTP's heavy atoms (it may still be wrong)."""
+    from collections import Counter
+    from rdkit import Chem
+    mdworks("guess-smiles", "toy.pdb", "--ligand-name", "GTP")
+    mol = Chem.MolFromSmiles((work / "toy_GTP_guess.smi").read_text().split()[0])
+    assert mol is not None
+    elements = lambda m: Counter(a.GetSymbol() for a in m.GetAtoms())
+    assert elements(mol) == elements(Chem.MolFromSmiles(GTP_SMILES))
 
 
 # --------------------------------------------------------------------------- #

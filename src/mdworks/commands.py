@@ -255,6 +255,68 @@ def ready(
 
 
 @app.command
+def guess_smiles(
+    filename: str,
+    /,
+    *,
+    ligand_name: str,
+    obabel: str | None = None,
+    output: str = "",
+):
+    """EXPERIMENTAL: guess a ligand SMILES from its PDB coordinates (Open Babel), for review
+
+    Bond orders, formal charges, tautomers and stereochemistry perceived from
+    coordinates are often wrong. The guess is only written to a `_guess.smi` file;
+    `ready` never uses it. Check it against a trusted source (e.g. the PDB Chemical
+    Component Dictionary or the ligand's registration record), correct it, and pass the
+    verified SMILES to `mdworks ready --ligand-smiles`.
+
+    Parameters
+    ----------
+    filename: str
+        Input .pdb or .cif filename.
+    ligand_name: str
+        Ligand residue name (the first copy is used).
+    obabel: str
+        Path to the obabel executable. Defaults to obabel in PATH.
+    output: str
+        Output .smi filename. Defaults to `<prefix>_<ligand_name>_guess.smi`.
+    """
+    from collections import Counter
+    from pathlib import Path
+    from rdkit import Chem
+    from mdworks.editor import ligand_residue_pdb_block, guess_smiles_from_pdb_block
+
+    in_path = Path(filename)
+    prefix = in_path.name.removesuffix("".join(in_path.suffixes))
+    out_path = Path(output) if output else in_path.parent / f"{prefix}_{ligand_name}_guess.smi"
+
+    pdb_block, n_copies = ligand_residue_pdb_block(in_path, ligand_name)
+    smiles = guess_smiles_from_pdb_block(pdb_block, obabel)
+
+    # sanity check: heavy-atom elements of the guess vs. the input residue
+    pdb_mol = Chem.MolFromPDBBlock(pdb_block, removeHs=True, sanitize=False)
+    guess_mol = Chem.MolFromSmiles(smiles)
+    heavy = lambda m: Counter(a.GetSymbol() for a in m.GetAtoms() if a.GetAtomicNum() > 1)
+    notes = []
+    if n_copies > 1:
+        notes.append(f"{n_copies} copies of {ligand_name}; the first one was used")
+    if guess_mol is None:
+        notes.append("RDKit cannot parse the guessed SMILES")
+    elif pdb_mol is not None and heavy(guess_mol) != heavy(pdb_mol):
+        notes.append(f"heavy atoms differ from the input residue: "
+                     f"guess {dict(heavy(guess_mol))} vs input {dict(heavy(pdb_mol))}")
+
+    out_path.write_text(f"{smiles}\n")
+    print(f"GUESSED (unverified) SMILES of {ligand_name}: {smiles}")
+    for note in notes:
+        print(f"WARNING: {note}")
+    print(f"written to {out_path}")
+    print("Verify bond orders, formal charges, tautomer and stereochemistry before using it "
+          "with `mdworks ready --ligand-smiles`.")
+
+
+@app.command
 def relax(
     filename: str,
     /,
